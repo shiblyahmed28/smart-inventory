@@ -180,6 +180,17 @@ def test_item_delete_is_soft(api_client, catalog_manager, category, piece):
     assert item.is_active is False
 
 
+def test_generate_barcode_action_issues_identifier(api_client, catalog_manager, category, piece):
+    item = Item.objects.create(name_i18n={"en": "Widget"}, category=category, base_uom=piece)
+    api_client.force_authenticate(user=catalog_manager)
+
+    response = api_client.post(f"/api/catalog/items/{item.id}/generate-barcode/")
+    assert response.status_code == 201
+    assert response.data["kind"] == Identifier.BARCODE
+    assert response.data["value"].startswith("SPC")
+    assert item.identifiers.filter(kind=Identifier.BARCODE, valid_to__isnull=True).count() == 1
+
+
 def test_identifier_delete_retires_not_deletes(api_client, catalog_manager, category, piece):
     item = Item.objects.create(name_i18n={"en": "Widget"}, category=category, base_uom=piece)
     identifier = attach_identifier(

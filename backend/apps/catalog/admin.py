@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from apps.catalog.models import (
+    CatalogImportLog,
     Category,
     CustomFieldDefinition,
     Identifier,
@@ -46,6 +47,18 @@ class IdentifierAdmin(admin.ModelAdmin):
 @admin.register(LabelTemplate)
 class LabelTemplateAdmin(admin.ModelAdmin):
     list_display = ("name", "page_size", "columns", "rows", "label_width_mm", "label_height_mm", "is_active")
+
+
+@admin.register(CatalogImportLog)
+class CatalogImportLogAdmin(admin.ModelAdmin):
+    list_display = ("filename", "row_count", "created_count", "updated_count", "created_by", "created_at")
+    readonly_fields = [f.name for f in CatalogImportLog._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(CustomFieldDefinition)

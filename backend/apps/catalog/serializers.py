@@ -8,6 +8,7 @@ from apps.catalog.models import (
     Identifier,
     Item,
     ItemPackaging,
+    LabelTemplate,
     UoM,
     validate_custom_fields,
 )
@@ -67,6 +68,32 @@ class UoMSerializer(serializers.ModelSerializer):
             detail = exc.message_dict if hasattr(exc, "message_dict") else {"detail": exc.messages}
             raise serializers.ValidationError(detail) from exc
         return attrs
+
+
+class LabelTemplateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = LabelTemplate
+        fields = [
+            "id",
+            "name",
+            "page_size",
+            "columns",
+            "rows",
+            "label_width_mm",
+            "label_height_mm",
+            "margin_top_mm",
+            "margin_left_mm",
+            "gutter_x_mm",
+            "gutter_y_mm",
+            "show_sku",
+            "show_name",
+            "show_category",
+            "show_price",
+            "barcode_symbology",
+            "barcode_height_mm",
+            "module_width_mm",
+            "is_active",
+        ]
 
 
 class ItemPackagingSerializer(serializers.ModelSerializer):

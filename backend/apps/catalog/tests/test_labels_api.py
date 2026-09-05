@@ -87,3 +87,12 @@ def test_label_sheet_preview_mismatched_lengths_rejected(api_client, user, templ
         {"template_id": template.id, "item_ids": str(item.id), "copies": "1,2"},
     )
     assert response.status_code == 400
+
+
+def test_label_template_list_returns_seeded_templates(api_client, user):
+    api_client.force_authenticate(user=user)
+    response = api_client.get("/api/catalog/label-templates/")
+    results = response.data["results"] if isinstance(response.data, dict) else response.data
+    names = {row["name"] for row in results}
+    assert "A4 3x8 (70x37mm)" in names
+    assert "A4 2x7 (99x38mm)" in names

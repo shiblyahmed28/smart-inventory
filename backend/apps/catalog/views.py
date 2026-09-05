@@ -6,11 +6,13 @@ from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
+from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.catalog import identifiers as identifier_service
+from apps.catalog import imports as catalog_imports
 from apps.catalog.labels import build_label_sheet_pdf
 from apps.catalog.models import (
     Category,
@@ -27,6 +29,7 @@ from apps.catalog.serializers import (
     IdentifierSerializer,
     ItemPackagingSerializer,
     ItemSerializer,
+    LabelTemplateSerializer,
     UoMSerializer,
 )
 from apps.core.permissions import RequiresManageCatalog
@@ -131,6 +134,57 @@ class ItemViewSet(viewsets.ModelViewSet):
     def perform_destroy(self, instance):
         instance.is_active = False
         instance.save(update_fields=["is_active", "updated_at", "updated_by"])
+
+    @action(detail=True, methods=["post"], url_path="generate-barcode")
+    def generate_barcode(self, request, pk=None):
+        item = self.get_object()
+        identifier = identifier_service.issue_barcode(item, user=request.user)
+        return Response(IdentifierSerializer(identifier).data, status=201)
+
+
+class LabelTemplateViewSet(viewsets.ReadOnlyModelViewSet):
+    """Read-only: templates are seeded (P1.6) and edited via the admin, not
+    a CRUD screen — the print UI (P1.10) only ever needs to list/pick one.
+    """
+
+    queryset = LabelTemplate.objects.filter(is_active=True).order_by("name")
+    serializer_class = LabelTemplateSerializer
+    permission_classes = [IsAuthenticated]
+
+
+class CatalogImportView(APIView):
+    """POST /api/catalog/import/ — dry run only, never writes."""
+
+    permission_classes = [IsAuthenticated, RequiresManageCatalog]
+
+    def post(self, request):
+        file = request.FILES.get("file")
+        if not file:
+            return Response({"detail": "file is required."}, status=400)
+        try:
+            report = catalog_imports.dry_run(file)
+        except catalog_imports.CatalogImportError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response(report)
+
+
+class CatalogImportConfirmView(APIView):
+    """POST /api/catalog/import/confirm/ — applies a previously dry-run
+    import, all-or-nothing, in one transaction.
+    """
+
+    permission_classes = [IsAuthenticated, RequiresManageCatalog]
+
+    def post(self, request):
+        token = request.data.get("token")
+        filename = request.data.get("filename", "")
+        if not token:
+            return Response({"detail": "token is required."}, status=400)
+        try:
+            result = catalog_imports.confirm(token, user=request.user, filename=filename)
+        except catalog_imports.CatalogImportError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response(result)
 
 
 class ResolveView(APIView):

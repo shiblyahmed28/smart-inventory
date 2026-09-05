@@ -159,3 +159,130 @@ code { font-family: var(--mono) }
   background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
   box-shadow: var(--shadow); padding: 18px 20px; font-size: 13px; color: var(--body);
 }
+
+/* ============================================================
+   CARD / FILTERS / TABLE / TAG — ported verbatim from
+   docs/reference/inv-mockup.html (same class names). Used by every
+   catalog (and later) CRUD screen instead of one-off page styles.
+   ============================================================ */
+.filters { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap }
+.filter {
+  display: inline-flex; align-items: center; gap: 7px; height: 33px; padding: 0 12px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  font-size: 12.5px; color: var(--body); cursor: pointer;
+}
+.filter:hover { border-color: var(--accent); color: var(--accent) }
+.filter b { font-weight: 600; color: var(--ink) }
+
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow); margin-bottom: 16px;
+}
+.card-head { display: flex; align-items: baseline; gap: 12px; padding: 16px 18px 0; flex-wrap: wrap }
+.card-head h2 { font-size: 15px }
+.card-head p { margin: 2px 0 0; font-size: 11.5px; color: var(--faint); line-height: 1.5 }
+.card-body { padding: 14px 18px 18px }
+
+.tbl-wrap { overflow-x: auto }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px }
+thead th {
+  text-align: left; font-family: var(--sans); font-size: 10.5px; font-weight: 600;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--faint);
+  padding: 0 12px 9px; border-bottom: 1px solid var(--line); white-space: nowrap;
+}
+thead th.r { text-align: right }
+tbody td {
+  padding: 10px 12px; border-bottom: 1px solid var(--line-soft); color: var(--body);
+  line-height: 1.6; vertical-align: middle;
+}
+tbody tr:last-child td { border-bottom: 0 }
+tbody tr:hover td { background: var(--surface-2) }
+tbody tr.clickable { cursor: pointer }
+.cell-mono { font-family: var(--mono); font-size: 11.5px; color: var(--muted); white-space: nowrap }
+.cell-num { font-family: var(--mono); text-align: right; white-space: nowrap }
+.cell-empty { color: var(--faint); opacity: .5 }
+
+.tag {
+  display: inline-block; font-size: 10.5px; padding: 2px 8px; border-radius: 20px;
+  line-height: 1.65; white-space: nowrap;
+}
+.tag-ok { background: var(--ok-tint); color: var(--ok) }
+.tag-accent { background: var(--accent-tint); color: var(--accent) }
+.tag-info { background: var(--info-tint); color: var(--info) }
+.tag-warn { background: var(--warn-tint); color: var(--warn) }
+.tag-danger { background: var(--danger-tint); color: var(--danger) }
+
+/* ============================================================
+   FORM / BUTTON / TREE primitives — the mockup is a read-only
+   dashboard and defines none of these, so they're a new, minimal
+   extension of the same token system (§11: no hardcoded colours).
+   ============================================================ */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; padding: 0 14px; border-radius: 8px; border: 0; cursor: pointer;
+  font-family: var(--sans); font-size: 12.5px; font-weight: 600;
+  background: var(--accent); color: white;
+}
+.btn:disabled { opacity: .55; cursor: default }
+.btn-secondary { background: transparent; color: var(--body); border: 1px solid var(--line) }
+.btn-secondary:hover { border-color: var(--accent); color: var(--accent) }
+.btn-danger { background: var(--danger); color: white }
+.btn-sm { height: 28px; padding: 0 10px; font-size: 11.5px }
+
+.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px }
+.field label { font-size: 12px; color: var(--muted) }
+.field input, .field select, .field textarea {
+  height: 36px; padding: 0 11px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 13px;
+}
+.field textarea { height: auto; padding: 8px 11px; resize: vertical }
+.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent) }
+.field-hint { font-size: 11px; color: var(--faint); line-height: 1.5 }
+.field-error { font-size: 11px; color: var(--danger) }
+.field-row { display: flex; gap: 14px; flex-wrap: wrap }
+.field-row .field { flex: 1; min-width: 180px }
+.checkbox-field { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; font-size: 12.5px; color: var(--body) }
+
+.section-title {
+  font-family: var(--serif); font-size: 14px; font-weight: 600; color: var(--ink);
+  margin: 0 0 10px; padding-top: 14px; border-top: 1px solid var(--line-soft);
+}
+.section-title:first-child { padding-top: 0; border-top: 0 }
+
+.tree { display: flex; flex-direction: column }
+.tree-node { }
+.tree-row {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 7px;
+  font-size: 13px; color: var(--body);
+}
+.tree-row:hover { background: var(--surface-2) }
+.tree-toggle {
+  width: 18px; height: 18px; flex: none; display: grid; place-items: center;
+  border: 0; background: transparent; color: var(--muted); cursor: pointer; border-radius: 4px;
+}
+.tree-toggle svg { width: 11px; height: 11px; stroke: currentColor; fill: none; stroke-width: 2; transition: transform .1s ease }
+.tree-toggle.open svg { transform: rotate(90deg) }
+.tree-spacer { width: 18px; flex: none }
+.tree-name { flex: 1; min-width: 0 }
+.tree-code { font-family: var(--mono); font-size: 10.5px; color: var(--faint); margin-left: 6px }
+.tree-children { margin-left: 22px; border-left: 1px dashed var(--line); padding-left: 4px }
+.tree-actions { display: flex; gap: 4px; opacity: 0; transition: opacity .1s ease }
+.tree-row:hover .tree-actions { opacity: 1 }
+.icon-btn {
+  width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.icon-btn:hover { background: var(--surface-3); color: var(--ink) }
+.icon-btn svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.7 }
+
+.empty-state { padding: 30px 10px; text-align: center; color: var(--faint); font-size: 12.5px }
+
+.modal-backdrop {
+  position: fixed; inset: 0; background: rgba(12,16,23,.45); display: grid;
+  place-items: center; z-index: 100; padding: 20px;
+}
+.modal { background: var(--surface); border-radius: 12px; box-shadow: var(--shadow); width: 100%; max-width: 480px; max-height: 90vh; overflow-y: auto }
+.modal-head { display: flex; align-items: center; gap: 10px; padding: 16px 18px; border-bottom: 1px solid var(--line) }
+.modal-head h2 { font-size: 15px; flex: 1 }
+.modal-body { padding: 16px 18px }
+.modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px; border-top: 1px solid var(--line) }

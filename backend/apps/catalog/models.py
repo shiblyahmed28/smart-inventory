@@ -532,3 +532,18 @@ class LabelTemplate(TimeStampedModel):
             raise ValidationError(
                 {"rows": f"Grid is {content_height}mm tall but {self.page_size} is only {page_height}mm."}
             )
+
+
+class CatalogImportLog(TimeStampedModel):
+    """P1.11 audit summary row. `created_by`/`created_at` (from
+    TimeStampedModel) already cover "who" and "when"; this just adds the
+    counts and filename.
+    """
+
+    filename = models.CharField(max_length=255)
+    row_count = models.PositiveIntegerField()
+    created_count = models.PositiveIntegerField()
+    updated_count = models.PositiveIntegerField()
+
+    def __str__(self):
+        return f"{self.filename} ({self.row_count} rows)"
