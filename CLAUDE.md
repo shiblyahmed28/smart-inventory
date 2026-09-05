@@ -38,7 +38,7 @@ flow has a manual equivalent. Hardware is an accelerator, never a dependency.
 | Database | PostgreSQL 16 | JSONB and GIN indexes are used deliberately |
 | Cache / broker | Redis 7 | |
 | Async | Celery + celery-beat | |
-| PDF | WeasyPrint | Bengali needs Pango shaping — see §10 |
+| PDF | WeasyPrint | WeasyPrint 69+ is pure Python — no Pango, no Cairo, no system libraries. Bengali shaping is handled internally and was verified in Phase 0. `poppler-utils` is needed only for PDF→PNG conversion in tests. |
 | Spreadsheets | openpyxl | |
 | Barcodes | `python-barcode` (Code128, Code39, EAN-13, UPC-A) + `qrcode` | |
 | Container | Docker Compose | |
@@ -111,6 +111,11 @@ committed `.env.example` documents every variable.
 - **Test naming:** `test_<what>_<condition>_<expected>`. Pytest + pytest-django.
 - **Migrations:** one logical change per migration, always reviewed before
   applying. Never edit an applied migration.
+- **Dev proxy and CSRF.** Vite's `changeOrigin: true` rewrites the `Origin`
+  header and silently breaks Django's CSRF origin check. Either leave
+  `changeOrigin` off, or list the Vite origin in `CSRF_TRUSTED_ORIGINS`.
+  Symptom is a 403 on every POST that no unit test catches, because tests do
+  not go through the proxy.
 
 ---
 
@@ -351,17 +356,46 @@ safety.
 
 ---
 
-## 8. Units of measure
+## 8. Units of measure and packaging
+
+**Two separate mechanisms. Do not merge them.**
+
+**Global UoM conversion** is for dimensionally fixed relationships that are
+true regardless of item: 1 kg = 1000 g, 1 m = 100 cm. Model as a ratio to a
+category base, not a graph of pairs:
 
 ```
-UoM              code, name_i18n, category (COUNT/WEIGHT/VOLUME/LENGTH)
-UoMConversion    from_uom, to_uom, factor          # 1 box = 100 piece
-Item.base_uom    the unit the ledger stores
+UoM    code, name_i18n, category (COUNT|WEIGHT|VOLUME|LENGTH|AREA),
+       ratio_to_base (Decimal), is_base_for_category
 ```
 
-The ledger stores `quantity_base` in the item's base UoM, always. The form lets
-a user type "3 boxes" and stores `300` plus `entered_qty=3, entered_uom=box`
-for display and audit.
+Conversion within a category is `qty * from.ratio_to_base /
+to.ratio_to_base`. Cross-category conversion is an error. A pair table would
+permit inconsistent round-trips (g→kg→g ≠ identity) and require traversal.
+
+**Per-item packaging** is for everything else, because it is a fact about the
+item and not about the units:
+
+```
+ItemPackaging    item, name_i18n, qty_in_base (Decimal),
+                 barcode_prefix (nullable), is_default_purchase,
+                 is_default_issue
+```
+
+A box of pens holds 100; a box of pencils holds 50. "Box" is not a unit — it
+is a package of a specific item. Odoo makes the same split (UoM categories vs.
+Product Packaging) for the same reason.
+
+Your settings screen — "1 box = 100 pen" — is `ItemPackaging`, edited on the
+item, with a global list view for bulk maintenance.
+
+The ledger stores `quantity_base` in `Item.base_uom` always. Receiving "3
+boxes" stores `300`, plus `entered_qty=3` and `entered_packaging=<Box of
+100>`. If someone later edits the box to 120, history is unchanged, because
+the base quantity was frozen at entry.
+
+**`StockMovementLine.entered_uom` becomes two nullable fields**:
+`entered_uom` and `entered_packaging`. Exactly one is set.
 
 **Why:** if a line stored "3 cartons" and someone later changed the conversion
 factor, every historical report would silently change. Freezing the base
@@ -395,6 +429,12 @@ sheets are HTML → WeasyPrint.
 location into the payload. If an item is recategorised or moved, an
 encoded barcode becomes a lie and you cannot reprint every label. The
 system resolves category and putaway target from the database at scan time.
+
+**Never generate EAN-13 or UPC-A codes.** Those number spaces are allocated by
+GS1 to specific companies. A self-generated EAN-13 will eventually collide
+with a real product and corrupt a scan. Generate **Code128** internal codes
+only. EAN-13 and UPC-A are supported for *reading and storing* manufacturer
+barcodes, never for issuing.
 
 **Observation vs transaction — enforce this separation from Phase 1.**
 
