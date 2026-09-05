@@ -1,0 +1,923 @@
+<!DOCTYPE html>
+<html lang="bn" data-theme="classic">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>প্রশাসনিক ড্যাশবোর্ড | ইনভেন্টরি মডিউল — ক্লাসিক</title>
+<script>
+  /* Applied before paint so there is no flash of the wrong theme.
+     try/catch because some government machines run with storage disabled. */
+  var DEFAULT_THEME = 'classic';
+  document.documentElement.dataset.theme = DEFAULT_THEME;
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;500;600;700&family=Tiro+Bangla:ital@0;1&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* ============================================================
+   TOKENS — every colour in the UI is one of these.
+   Themes are variable sets selected by [data-theme] on <html>.
+   ============================================================ */
+:root, [data-theme="light"] {
+  --bg:#F4F6F8; --surface:#FFFFFF; --surface-2:#EDF0F4; --surface-3:#E3E8EF;
+  --line:#D7DDE5; --line-soft:#E7EBF0;
+  --ink:#0C1017; --body:#1D2530; --muted:#4A5563; --faint:#6E7A88;
+  --accent:#1F4491; --accent-soft:#163570; --accent-tint:#E6ECF7;
+  --ok:#1B6A4E; --ok-tint:#E2F0EA;
+  --warn:#8A5A05; --warn-tint:#F9F0DC;
+  --danger:#93261F; --danger-tint:#F9E7E5;
+  --info:#1B5C82; --info-tint:#E3EFF6;
+  --seal:#8A6A1F;
+  /* sidebar is tokenised separately: in classic it is dark while the page is light */
+  --sidebar:#FFFFFF; --sidebar-line:#E4E9EF; --sidebar-ink:#1D2530;
+  --sidebar-muted:#5A6675; --sidebar-label:#8A96A5;
+  --sidebar-hover:#EDF0F4; --sidebar-active-bg:#E6ECF7; --sidebar-active-ink:#1F4491;
+  --header:#FFFFFF; --header-ink:#1D2530; --header-line:#DFE4EB;
+  --shadow:0 1px 2px rgba(12,16,23,.05);
+}
+[data-theme="dark"] {
+  --bg:#0E1218; --surface:#161D27; --surface-2:#1D2530; --surface-3:#25303D;
+  --line:#2A3441; --line-soft:#222B36;
+  --ink:#EEF2F7; --body:#C3CCD8; --muted:#8B97A6; --faint:#6A7583;
+  --accent:#7BA5EC; --accent-soft:#5480C9; --accent-tint:#182338;
+  --ok:#5FBF95; --ok-tint:#152720;
+  --warn:#D9A441; --warn-tint:#2A2318;
+  --danger:#E58A84; --danger-tint:#2C1E1D;
+  --info:#77ACD2; --info-tint:#16242E;
+  --seal:#C9A961;
+  --sidebar:#131922; --sidebar-line:#232D39; --sidebar-ink:#DDE4EC;
+  --sidebar-muted:#8B97A6; --sidebar-label:#6A7583;
+  --sidebar-hover:#1C2531; --sidebar-active-bg:#1E2C44; --sidebar-active-ink:#9CBDF3;
+  --header:#131922; --header-ink:#DDE4EC; --header-line:#232D39;
+  --shadow:0 1px 2px rgba(0,0,0,.4);
+}
+[data-theme="classic"] {
+  /* the familiar GRP navy shell, refreshed — dark rail, light page */
+  --bg:#EDF1F5; --surface:#FFFFFF; --surface-2:#F3F6F9; --surface-3:#E6EBF1;
+  --line:#C9D2DD; --line-soft:#E1E7EE;
+  --ink:#161B29; --body:#36435A; --muted:#58657A; --faint:#8A95A5;
+  --accent:#1A6C9E; --accent-soft:#12547B; --accent-tint:#E1EFF7;
+  --ok:#1D6B4B; --ok-tint:#E2F0E9;
+  --warn:#8C5C0A; --warn-tint:#FAF1DE;
+  --danger:#94302A; --danger-tint:#FAE9E7;
+  --info:#1B5C82; --info-tint:#E3EFF6;
+  --seal:#8A6A1F;
+  --sidebar:#1E2440; --sidebar-line:#2A3157; --sidebar-ink:#DCE3F2;
+  --sidebar-muted:#98A3C4; --sidebar-label:#7886AD;
+  --sidebar-hover:#27305A; --sidebar-active-bg:#2E3A6E; --sidebar-active-ink:#8FC4E8;
+  --header:#1A2038; --header-ink:#E4E9F5; --header-line:#2A3157;
+  --shadow:0 1px 3px rgba(22,27,41,.10);
+}
+
+/* ============================================================
+   TYPE
+   Bengali is the primary script. Both Noto faces carry matching
+   Latin glyphs, which is what lets bn and en sit together.
+   ============================================================ */
+:root {
+  --serif:'Tiro Bangla','Noto Serif Bengali',Georgia,serif;
+  --sans:'Noto Sans Bengali',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,'SFMono-Regular',Menlo,monospace;
+}
+
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0;background:var(--bg);color:var(--body);
+  font-family:var(--sans);font-size:14px;line-height:1.75;
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3,h4{font-family:var(--serif);color:var(--ink);margin:0;font-weight:600;line-height:1.45}
+a{color:inherit;text-decoration:none}
+ul{list-style:none;margin:0;padding:0}
+code{font-family:var(--mono)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ============================================================
+   SHELL
+   ============================================================ */
+.shell{display:grid;grid-template-columns:260px 1fr;grid-template-rows:auto 1fr auto;
+  grid-template-areas:"rail head" "rail main" "rail foot";min-height:100vh}
+
+/* --- header --- */
+.head{grid-area:head;position:sticky;top:0;z-index:30;height:62px;
+  display:flex;align-items:center;gap:16px;padding:0 22px;
+  background:var(--header);color:var(--header-ink);
+  border-bottom:1px solid var(--header-line)}
+.org{font-family:var(--serif);font-size:15px;font-weight:600;color:var(--header-ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.org small{display:block;font-family:var(--sans);font-size:11px;font-weight:400;
+  line-height:1.3;opacity:.68;letter-spacing:.02em}
+.search{margin-left:auto;position:relative;min-width:200px;max-width:320px;flex:1}
+.search input{width:100%;height:34px;padding:0 12px 0 34px;font-family:var(--sans);font-size:13px;
+  color:var(--header-ink);background:transparent;
+  border:1px solid var(--header-line);border-radius:8px}
+.search input::placeholder{color:var(--header-ink);opacity:.5}
+.search svg{position:absolute;left:11px;top:9px;width:16px;height:16px;
+  stroke:currentColor;fill:none;stroke-width:1.6;opacity:.55}
+.hbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;
+  padding:0 10px;border:1px solid var(--header-line);border-radius:8px;
+  background:transparent;color:var(--header-ink);cursor:pointer;
+  font-family:var(--sans);font-size:12.5px}
+.hbtn:hover{background:color-mix(in srgb,var(--header-ink) 8%,transparent)}
+.hbtn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6}
+.bell{position:relative}
+.bell .pip{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;
+  background:var(--danger)}
+.who{display:flex;align-items:center;gap:9px;padding-left:14px;
+  border-left:1px solid var(--header-line)}
+.avatar{width:30px;height:30px;border-radius:50%;flex:none;
+  background:var(--accent-tint);color:var(--accent);
+  display:grid;place-items:center;font-family:var(--serif);font-size:13px;font-weight:600}
+[data-theme="classic"] .avatar,[data-theme="dark"] .avatar{background:rgba(255,255,255,.12);color:var(--header-ink)}
+.who b{font-size:12.5px;font-weight:600;display:block;line-height:1.35}
+.who span{font-size:11px;opacity:.68;display:block;line-height:1.3}
+
+/* --- sidebar --- */
+.rail{grid-area:rail;background:var(--sidebar);border-right:1px solid var(--sidebar-line)}
+.rail-inner{position:sticky;top:0;height:100vh;overflow-y:auto;
+  display:flex;flex-direction:column}
+.brand{height:62px;flex:none;display:flex;align-items:center;gap:10px;padding:0 18px;
+  border-bottom:1px solid var(--sidebar-line)}
+.brand-mark{width:30px;height:30px;border-radius:7px;flex:none;display:grid;place-items:center;
+  background:var(--accent);color:#fff;font-family:var(--serif);font-size:15px;font-weight:600}
+[data-theme="classic"] .brand-mark{background:var(--accent)}
+.brand-text b{display:block;font-family:var(--serif);font-size:14px;color:var(--sidebar-ink);line-height:1.4}
+.brand-text span{display:block;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;
+  color:var(--sidebar-label)}
+.nav-group{padding:14px 12px 2px}
+.nav-group-label{display:block;padding:0 10px 7px;font-size:10px;font-weight:600;
+  letter-spacing:.13em;text-transform:uppercase;color:var(--sidebar-label);font-family:var(--sans)}
+.nav-item{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;
+  color:var(--sidebar-muted);line-height:1.9;border-left:3px solid transparent;
+  transition:background .12s ease,color .12s ease}
+.nav-item:hover{background:var(--sidebar-hover);color:var(--sidebar-ink)}
+.nav-item.active{background:var(--sidebar-active-bg);color:var(--sidebar-active-ink);
+  border-left-color:var(--sidebar-active-ink);font-weight:600}
+.nav-icon{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;
+  stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;opacity:.85}
+.nav-text{font-size:13px;flex:1;min-width:0}
+.nav-badge{font-family:var(--mono);font-size:10.5px;padding:1px 6px;border-radius:20px;
+  background:var(--danger-tint);color:var(--danger);flex:none}
+.rail-foot{margin-top:auto;padding:14px 18px;border-top:1px solid var(--sidebar-line);
+  font-size:11px;color:var(--sidebar-label);line-height:1.6}
+
+/* --- main --- */
+.main{grid-area:main;padding:22px 26px 30px;min-width:0}
+.page-head{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+.page-head h1{font-size:23px;letter-spacing:-.01em}
+.page-head p{margin:3px 0 0;font-size:12.5px;color:var(--faint)}
+.filters{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+.filter{display:inline-flex;align-items:center;gap:7px;height:33px;padding:0 12px;
+  background:var(--surface);border:1px solid var(--line);border-radius:8px;
+  font-size:12.5px;color:var(--body);cursor:pointer}
+.filter:hover{border-color:var(--accent);color:var(--accent)}
+.filter svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7;opacity:.6}
+.filter b{font-weight:600;color:var(--ink)}
+
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  box-shadow:var(--shadow);transition:transform .12s ease,border-color .12s ease}
+.card:hover{transform:translateY(-1px);border-color:var(--line)}
+.card-head{display:flex;align-items:baseline;gap:12px;padding:16px 18px 0}
+.card-head h2{font-size:15px}
+.card-head p{margin:2px 0 0;font-size:11.5px;color:var(--faint);line-height:1.5}
+.card-head .src{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--faint);
+  background:var(--surface-2);padding:2px 7px;border-radius:5px;white-space:nowrap}
+.card-body{padding:14px 18px 18px}
+
+.grid{display:grid;gap:16px;margin-bottom:16px}
+.g-4{grid-template-columns:repeat(4,1fr)}
+.g-32{grid-template-columns:2fr 1fr}
+.g-23{grid-template-columns:1fr 1.35fr}
+
+/* ============================================================
+   SIGNATURE — the জের band.
+   Opening → received → issued → damaged → closing is the grammar
+   every stock report in this system already uses.
+   ============================================================ */
+.ledger{background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  box-shadow:var(--shadow);margin-bottom:16px;overflow:hidden}
+.ledger-top{display:flex;align-items:flex-end;gap:14px;padding:18px 22px 0;flex-wrap:wrap}
+.ledger-top h2{font-size:16px}
+.ledger-top p{margin:3px 0 0;font-size:11.5px;color:var(--faint)}
+.ledger-key{margin-left:auto;display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--muted)}
+.ledger-key i{width:9px;height:9px;border-radius:2px;display:inline-block;margin-right:6px}
+.k-open{background:var(--faint)} .k-in{background:var(--ok)}
+.k-out{background:var(--accent)} .k-dmg{background:var(--danger)} .k-close{background:var(--seal)}
+.ledger-body{padding:6px 14px 12px}
+.chart{width:100%;height:auto;display:block}
+.wf{transition:opacity .12s ease}
+.wf-open{fill:var(--faint)} .wf-in{fill:var(--ok)} .wf-out{fill:var(--accent)}
+.wf-dmg{fill:var(--danger)} .wf-close{fill:var(--seal)}
+.wf-link{stroke:var(--line);stroke-width:1.4;stroke-dasharray:3 3}
+.wf-base{stroke:var(--line);stroke-width:1.2}
+.wf-val{font-family:var(--serif);font-size:16px;font-weight:600;fill:var(--ink)}
+.wf-val-in{fill:var(--ok)} .wf-val-out{fill:var(--accent)} .wf-val-dmg{fill:var(--danger)}
+.wf-val-close{fill:var(--seal)}
+.wf-lbl{font-family:var(--sans);font-size:11.5px;fill:var(--muted)}
+.ledger-foot{display:flex;gap:0;border-top:1px solid var(--line-soft);background:var(--surface-2)}
+.lf{flex:1;padding:11px 18px;border-right:1px solid var(--line-soft);min-width:0}
+.lf:last-child{border-right:0}
+.lf span{display:block;font-size:11px;color:var(--faint);line-height:1.5}
+.lf b{display:block;font-family:var(--serif);font-size:17px;color:var(--ink);font-weight:600;line-height:1.5}
+
+/* --- kpi --- */
+.kpi{background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  padding:14px 16px 12px;box-shadow:var(--shadow);position:relative;overflow:hidden}
+.kpi::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:var(--accent)}
+.kpi-ok::before{background:var(--ok)} .kpi-info::before{background:var(--info)}
+.kpi-danger::before{background:var(--danger)}
+.kpi-label{display:block;font-size:11.5px;color:var(--muted);line-height:1.55}
+.kpi-value{font-family:var(--serif);font-size:27px;font-weight:600;color:var(--ink);
+  line-height:1.35;letter-spacing:-.01em}
+.kpi-foot{display:flex;align-items:baseline;gap:6px;font-size:11px}
+.kpi-delta{font-family:var(--mono);font-size:11px;color:var(--ok)}
+.kpi-danger .kpi-delta{color:var(--danger)}
+.kpi-since{color:var(--faint)}
+.kpi-src{position:absolute;right:10px;top:12px;font-size:9.5px;color:var(--faint);opacity:.7}
+
+/* --- trend --- */
+.grid-line,.grid{stroke:var(--line-soft)}
+line.grid{stroke:var(--line-soft);stroke-width:1}
+.ax{font-family:var(--mono);font-size:10.5px;fill:var(--muted)}
+.area-in{fill:var(--ok);opacity:.15}
+.line-in{fill:none;stroke:var(--ok);stroke-width:2.3;stroke-linejoin:round;stroke-linecap:round}
+.line-out{fill:none;stroke:var(--accent);stroke-width:2.3;stroke-linejoin:round;stroke-linecap:round;
+  stroke-dasharray:5 4}
+.dot-in{fill:var(--surface);stroke:var(--ok);stroke-width:1.8}
+.dot-out{fill:var(--surface);stroke:var(--accent);stroke-width:1.8}
+.legend{display:flex;gap:18px;padding:2px 4px 0;font-size:11.5px;color:var(--muted)}
+.legend i{width:14px;height:2px;display:inline-block;margin-right:7px;vertical-align:middle}
+.lg-in{background:var(--ok)} .lg-out{background:var(--accent)}
+
+/* --- category bars --- */
+.cat-row{padding:9px 0;border-bottom:1px solid var(--line-soft)}
+.cat-row:last-child{border-bottom:0}
+.cat-head{display:flex;align-items:baseline;gap:12px;margin-bottom:6px}
+.cat-name{font-size:12.5px;color:var(--body);flex:1;min-width:0}
+.cat-val{font-family:var(--mono);font-size:12px;color:var(--ink);white-space:nowrap}
+.taka{font-family:var(--sans);margin-right:3px;color:var(--faint)}
+.cat-track{height:6px;background:var(--surface-2);border-radius:3px;overflow:hidden}
+.cat-fill{height:100%;background:var(--accent);border-radius:3px;opacity:.85}
+
+/* --- donut --- */
+.donut-wrap{display:flex;align-items:center;gap:22px;flex-wrap:wrap}
+.donut{width:170px;height:170px;flex:none}
+.dn-track{stroke:var(--surface-2)}
+.dn-accent{stroke:var(--accent)} .dn-ok{stroke:var(--ok)}
+.dn-warn{stroke:var(--warn)} .dn-info{stroke:var(--info)}
+.dn-total{font-family:var(--serif);font-size:24px;font-weight:600;fill:var(--ink)}
+.dn-cap{font-family:var(--sans);font-size:9.5px;fill:var(--faint)}
+.lg-row{display:flex;align-items:center;gap:9px;padding:7px 0;
+  border-bottom:1px solid var(--line-soft);font-size:12.5px}
+.lg-row:last-child{border-bottom:0}
+.lg-dot{width:9px;height:9px;border-radius:2px;flex:none}
+.lg-accent{background:var(--accent)} .lg-ok{background:var(--ok)}
+.lg-warn{background:var(--warn)} .lg-info{background:var(--info)}
+.lg-name{flex:1;min-width:0;color:var(--body)}
+.lg-val{font-family:var(--mono);font-size:12px;color:var(--ink)}
+.lg-pct{font-family:var(--mono);font-size:11px;color:var(--faint);width:48px;text-align:right}
+
+/* --- requisition pipeline --- */
+.pipe{display:flex;flex-direction:column;gap:10px}
+.pipe-step{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:10px;
+  background:var(--surface-2);border:1px solid var(--line-soft)}
+.pipe-step b{font-family:var(--serif);font-size:22px;color:var(--ink);font-weight:600;
+  min-width:44px;line-height:1.3}
+.pipe-step .pt{flex:1;min-width:0}
+.pipe-step .pt span{display:block;font-size:12.5px;color:var(--body);line-height:1.55}
+.pipe-step .pt small{display:block;font-size:11px;color:var(--faint);line-height:1.5}
+.pipe-go{font-size:11.5px;color:var(--accent);white-space:nowrap}
+.pipe-arrow{height:14px;width:1px;background:var(--line);margin:0 auto}
+
+/* --- reorder list --- */
+.ro-row{display:flex;align-items:flex-start;gap:14px;padding:12px 0;
+  border-bottom:1px solid var(--line-soft)}
+.ro-row:last-child{border-bottom:0}
+.ro-main{flex:1;min-width:0}
+.ro-line{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+.ro-name{font-size:13px;color:var(--ink);font-weight:600}
+.ro-code{font-family:var(--mono);font-size:10.5px;color:var(--faint);
+  background:var(--surface-2);padding:1px 6px;border-radius:4px}
+.ro-meta{font-size:11.5px;color:var(--muted);margin:1px 0 7px;line-height:1.6}
+.ro-sep{margin:0 6px;opacity:.5}
+.ro-qty{font-family:var(--mono);font-size:11.5px;color:var(--body)}
+.ro-unit{font-family:var(--sans);margin-left:3px}
+.ro-of{font-family:var(--sans);color:var(--faint);margin-left:5px}
+.ro-track{height:5px;background:var(--surface-2);border-radius:3px;overflow:hidden;max-width:420px}
+.ro-fill{height:100%;border-radius:3px}
+.ro-critical .ro-fill{background:var(--danger)}
+.ro-low .ro-fill{background:var(--warn)}
+.ro-watch .ro-fill{background:var(--info)}
+.ro-flag{flex:none;font-size:11px;padding:3px 9px;border-radius:20px;line-height:1.6;
+  white-space:nowrap;margin-top:2px}
+.ro-critical .ro-flag{background:var(--danger-tint);color:var(--danger)}
+.ro-low .ro-flag{background:var(--warn-tint);color:var(--warn)}
+.ro-watch .ro-flag{background:var(--info-tint);color:var(--info)}
+
+/* --- movement table --- */
+.tbl-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+thead th{text-align:left;font-family:var(--sans);font-size:10.5px;font-weight:600;
+  letter-spacing:.08em;text-transform:uppercase;color:var(--faint);
+  padding:0 12px 9px;border-bottom:1px solid var(--line);white-space:nowrap}
+thead th.r{text-align:right}
+tbody td{padding:10px 12px;border-bottom:1px solid var(--line-soft);color:var(--body);
+  line-height:1.6;vertical-align:middle}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover td{background:var(--surface-2)}
+.mv-date,.mv-ref{font-family:var(--mono);font-size:11.5px;color:var(--muted);white-space:nowrap}
+.mv-store{color:var(--muted)}
+.mv-num{font-family:var(--mono);text-align:right;white-space:nowrap}
+.mv-in{color:var(--ok)} .mv-out{color:var(--accent)}
+.mv-bal{color:var(--ink);font-weight:500}
+.mv-empty{color:var(--faint);opacity:.5}
+.tag{display:inline-block;font-size:10.5px;padding:2px 8px;border-radius:20px;line-height:1.65;
+  white-space:nowrap}
+.tag-ok{background:var(--ok-tint);color:var(--ok)}
+.tag-accent{background:var(--accent-tint);color:var(--accent)}
+.tag-info{background:var(--info-tint);color:var(--info)}
+.tag-danger{background:var(--danger-tint);color:var(--danger)}
+
+/* --- footer + theme switcher --- */
+.foot{grid-area:foot;display:flex;align-items:center;gap:16px;flex-wrap:wrap;
+  padding:12px 26px;background:var(--surface);border-top:1px solid var(--line);
+  font-size:11.5px;color:var(--faint)}
+.foot a{color:var(--accent)}
+.switch{margin-left:auto;display:flex;align-items:center;gap:9px}
+.switch-label{font-size:11px;color:var(--faint)}
+.switch-group{display:flex;background:var(--surface-2);border:1px solid var(--line);
+  border-radius:8px;padding:2px;gap:2px}
+.switch-btn{border:0;background:transparent;color:var(--muted);cursor:pointer;
+  font-family:var(--sans);font-size:11.5px;padding:4px 11px;border-radius:6px;line-height:1.7}
+.switch-btn:hover{color:var(--ink)}
+.switch-btn[aria-pressed="true"]{background:var(--surface);color:var(--accent);
+  font-weight:600;box-shadow:var(--shadow)}
+
+/* --- drawer for narrow screens --- */
+.rail-toggle{display:none}
+@media (max-width:1180px){ .g-4{grid-template-columns:repeat(2,1fr)} }
+@media (max-width:1020px){ .g-32,.g-23{grid-template-columns:1fr} }
+@media (max-width:900px){
+  .shell{grid-template-columns:1fr;grid-template-areas:"head" "main" "foot"}
+  .rail{position:fixed;left:0;top:0;bottom:0;width:260px;z-index:50;
+    transform:translateX(-100%);transition:transform .18s ease}
+  .rail.open{transform:none;box-shadow:0 0 0 100vmax rgba(0,0,0,.35)}
+  .rail-toggle{display:inline-flex}
+  .search{display:none}
+  .main{padding:16px 14px 24px}
+  .g-4{grid-template-columns:1fr}
+  .ledger-key{width:100%;margin-left:0}
+}
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="rail" id="rail">
+   <div class="rail-inner">
+    <div class="brand">
+      <div class="brand-mark">ই</div>
+      <div class="brand-text">
+        <b data-en="Inventory" data-bn="ইনভেন্টরি">ইনভেন্টরি</b>
+        <span>GRP · BCC</span>
+      </div>
+    </div>
+    <div class="nav-group"><span class="nav-group-label" data-en="OPERATIONS" data-bn="পরিচালনা">পরিচালনা</span><ul class="nav-list"><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 3h2.2l1.6 8.4a1.6 1.6 0 0 0 1.6 1.3h6.4a1.6 1.6 0 0 0 1.6-1.3L17 6H5.3"/><circle cx="8" cy="16.4" r="1.1"/><circle cx="14.6" cy="16.4" r="1.1"/></svg><span class="nav-text" data-en="Consumer" data-bn="ব্যবহারকারী">ব্যবহারকারী</span></a></li><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5 8 14.5 16 5.5"/></svg><span class="nav-text" data-en="Pending approval" data-bn="অনুমোদন অপেক্ষমান">অনুমোদন অপেক্ষমান</span><span class="nav-badge" data-en="47" data-bn="৪৭">৪৭</span></a></li><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.6 17 6.3v7.4L10 17.4 3 13.7V6.3z"/><path d="M3 6.3 10 10l7-3.7M10 10v7.4"/></svg><span class="nav-text" data-en="Store keeping" data-bn="স্টোর কিপিং">স্টোর কিপিং</span></a></li><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7h11l-3-3M16 13H5l3 3"/></svg><span class="nav-text" data-en="Store-to-store transfer" data-bn="স্টোর থেকে স্টোরে স্থানান্তর">স্টোর থেকে স্টোরে স্থানান্তর</span></a></li><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/><circle cx="7" cy="6" r="1.7"/><circle cx="13" cy="10" r="1.7"/><circle cx="6" cy="14" r="1.7"/></svg><span class="nav-text" data-en="Stock management" data-bn="স্টক ব্যবস্থাপনা">স্টক ব্যবস্থাপনা</span></a></li></ul></div><div class="nav-group"><span class="nav-group-label" data-en="CONTROL" data-bn="নিয়ন্ত্রণ">নিয়ন্ত্রণ</span><ul class="nav-list"><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3.5h6M6 4.5H4.6v13h10.8v-13H14"/><rect x="7" y="2.2" width="6" height="2.6" rx="0.8"/><path d="M7.2 9h5.6M7.2 12.4h3.4"/></svg><span class="nav-text" data-en="Physical inventory" data-bn="ফিজিক্যাল ইনভেন্টরি">ফিজিক্যাল ইনভেন্টরি</span></a></li><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5 3.6 9.4 8 13.8"/><path d="M3.6 9.4H13a3.6 3.6 0 0 1 0 7.2h-1.4"/></svg><span class="nav-text" data-en="Return" data-bn="ফেরৎ">ফেরৎ</span></a></li><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="4.6" cy="10" r="1.3"/><circle cx="10" cy="10" r="1.3"/><circle cx="15.4" cy="10" r="1.3"/></svg><span class="nav-text" data-en="Others" data-bn="অন্যান্য">অন্যান্য</span></a></li><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h7l3.4 3.4V17H5z"/><path d="M12 3v3.6h3.4"/><path d="M7.6 11.4h4.8M7.6 14h3"/></svg><span class="nav-text" data-en="Reports" data-bn="রিপোর্টস">রিপোর্টস</span></a></li></ul></div><div class="nav-group"><span class="nav-group-label" data-en="ADMINISTRATION" data-bn="প্রশাসন">প্রশাসন</span><ul class="nav-list"><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.4v2M10 15.6v2M17.6 10h-2M4.4 10h-2M15.4 4.6l-1.4 1.4M6 14l-1.4 1.4M15.4 15.4 14 14M6 6 4.6 4.6"/></svg><span class="nav-text" data-en="Settings" data-bn="সেটিংস">সেটিংস</span></a></li><li><a class="nav-item" href="#"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.4 7.6 4.6 3.4h10.8l1.2 4.2"/><path d="M3.4 7.6a2 2 0 0 0 4 0 2 2 0 0 0 4 0 2 2 0 0 0 4 0"/><path d="M4.4 9.6V17h11.2V9.6"/><path d="M8.2 17v-4.2h3.6V17"/></svg><span class="nav-text" data-en="Stores" data-bn="স্টোর">স্টোর</span></a></li><li><a class="nav-item active" href="#" aria-current="page"><svg class="nav-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="3.2" y="3.2" width="6" height="6" rx="1.2"/><rect x="10.8" y="3.2" width="6" height="6" rx="1.2"/><rect x="3.2" y="10.8" width="6" height="6" rx="1.2"/><rect x="10.8" y="10.8" width="6" height="6" rx="1.2"/></svg><span class="nav-text" data-en="Admin dashboard" data-bn="প্রশাসনিক ড্যাশবোর্ড">প্রশাসনিক ড্যাশবোর্ড</span></a></li></ul></div>
+    <div class="rail-foot">
+      <div data-en="Fiscal year 2019–2020" data-bn="অর্থবছর ২০১৯–২০২০">অর্থবছর ২০১৯–২০২০</div>
+      <div data-en="Data as of 18 June" data-bn="তথ্য ১৮ জুন পর্যন্ত">তথ্য ১৮ জুন পর্যন্ত</div>
+    </div>
+   </div>
+  </aside>
+
+  <!-- ============ HEADER ============ -->
+  <header class="head">
+    <button class="hbtn rail-toggle" id="railToggle" type="button" aria-label="Toggle navigation">
+      <svg viewBox="0 0 20 20"><path d="M3 6h14M3 10h14M3 14h14"/></svg>
+    </button>
+    <div class="org">
+      <span data-en="Bangladesh Computer Council" data-bn="বাংলাদেশ কম্পিউটার কাউন্সিল">বাংলাদেশ কম্পিউটার কাউন্সিল</span>
+      <small data-en="ICT Division · Ministry of Posts, Telecommunications and IT" data-bn="আইসিটি বিভাগ · ডাক, টেলিযোগাযোগ ও তথ্যপ্রযুক্তি মন্ত্রণালয়">আইসিটি বিভাগ · ডাক, টেলিযোগাযোগ ও তথ্যপ্রযুক্তি মন্ত্রণালয়</small>
+    </div>
+    <div class="search">
+      <svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.4"/><path d="m13.2 13.2 3.4 3.4"/></svg>
+      <input type="search" data-en-ph="Search items, stores, references" data-bn-ph="আইটেম, স্টোর, রেফারেন্স খুঁজুন" placeholder="আইটেম, স্টোর, রেফারেন্স খুঁজুন" aria-label="Search"/>
+    </div>
+    <button class="hbtn" id="langToggle" type="button">
+      <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.2"/><path d="M2.8 10h14.4M10 2.8c3.4 3.8 3.4 10.6 0 14.4-3.4-3.8-3.4-10.6 0-14.4"/></svg>
+      <span class="lang-text">English</span>
+    </button>
+    <button class="hbtn bell" type="button" aria-label="Notifications">
+      <svg viewBox="0 0 20 20"><path d="M10 3a4.6 4.6 0 0 0-4.6 4.6c0 4.2-1.6 5.4-1.6 5.4h12.4s-1.6-1.2-1.6-5.4A4.6 4.6 0 0 0 10 3z"/><path d="M8.4 16a1.8 1.8 0 0 0 3.2 0"/></svg>
+      <span class="pip"></span>
+    </button>
+    <div class="who">
+      <div class="avatar">আ</div>
+      <div>
+        <b data-en="Arif Hossain" data-bn="আরিফ হোসেন">আরিফ হোসেন</b>
+        <span data-en="Store officer" data-bn="স্টোর কর্মকর্তা">স্টোর কর্মকর্তা</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============ MAIN ============ -->
+  <main class="main">
+
+    <div class="page-head">
+      <div>
+        <h1 data-en="Administrative dashboard" data-bn="প্রশাসনিক ড্যাশবোর্ড">প্রশাসনিক ড্যাশবোর্ড</h1>
+        <p data-en="Every figure below is drawn from the reports already in this module." data-bn="নিচের প্রতিটি সংখ্যা এই মডিউলের বিদ্যমান রিপোর্ট থেকে নেওয়া।">নিচের প্রতিটি সংখ্যা এই মডিউলের বিদ্যমান রিপোর্ট থেকে নেওয়া।</p>
+      </div>
+      <div class="filters">
+        <button class="filter" type="button">
+          <svg viewBox="0 0 20 20"><rect x="3.4" y="4.6" width="13.2" height="12" rx="1.8"/><path d="M3.4 8.2h13.2M7 3.2v2.8M13 3.2v2.8"/></svg>
+          <span data-en="FY" data-bn="অর্থবছর">অর্থবছর</span> <b data-en="2019–2020" data-bn="২০১৯–২০২০">২০১৯–২০২০</b>
+        </button>
+        <button class="filter" type="button">
+          <svg viewBox="0 0 20 20"><path d="M3.4 7.6 4.6 3.4h10.8l1.2 4.2"/><path d="M4.4 9.6V17h11.2V9.6"/></svg>
+          <span data-en="Store" data-bn="স্টোর">স্টোর</span> <b data-en="All stores" data-bn="সব স্টোর">সব স্টোর</b>
+        </button>
+        <button class="filter" type="button">
+          <svg viewBox="0 0 20 20"><path d="M4 5h12M6.4 10h7.2M8.8 15h2.4"/></svg>
+          <span data-en="Filters" data-bn="ফিল্টার">ফিল্টার</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- ---------- SIGNATURE: the ledger band ---------- -->
+    <section class="ledger">
+      <div class="ledger-top">
+        <div>
+          <h2 data-en="Stock ledger, this fiscal year" data-bn="স্টক লেজার, চলতি অর্থবছর">স্টক লেজার, চলতি অর্থবছর</h2>
+          <p data-en="Opening balance, everything that came in, everything that went out, and what is left." data-bn="প্রারম্ভিক জের, যা কিছু এসেছে, যা কিছু গেছে, এবং যা অবশিষ্ট আছে।">প্রারম্ভিক জের, যা কিছু এসেছে, যা কিছু গেছে, এবং যা অবশিষ্ট আছে।</p>
+        </div>
+        <div class="ledger-key">
+          <span><i class="k-open"></i><span data-en="Opening" data-bn="প্রারম্ভিক">প্রারম্ভিক</span></span>
+          <span><i class="k-in"></i><span data-en="In" data-bn="ইন">ইন</span></span>
+          <span><i class="k-out"></i><span data-en="Out" data-bn="আউট">আউট</span></span>
+          <span><i class="k-dmg"></i><span data-en="Damage" data-bn="ক্ষতি">ক্ষতি</span></span>
+          <span><i class="k-close"></i><span data-en="Closing" data-bn="সমাপনী">সমাপনী</span></span>
+        </div>
+      </div>
+      <div class="ledger-body"><svg class="chart wf-chart" viewBox="0 0 980 254" role="img" aria-labelledby="wfTitle"><title id="wfTitle" data-en="Stock ledger flow for the fiscal year" data-bn="অর্থবছরের স্টক লেজার প্রবাহ">অর্থবছরের স্টক লেজার প্রবাহ</title><rect class="wf wf-open" x="105.6" y="107.6" width="103.2" height="106.4" rx="3"/><text class="wf-val wf-val-open" x="157.2" y="96.6" text-anchor="middle" data-en="12,480" data-bn="১২,৪৮০">১২,৪৮০</text><text class="wf-lbl" x="157.2" y="238.0" text-anchor="middle" data-en="Opening balance" data-bn="প্রারম্ভিক জের">প্রারম্ভিক জের</text><rect class="wf wf-in" x="272.0" y="34.0" width="103.2" height="73.6" rx="3"/><line class="wf-link" x1="208.8" y1="107.6" x2="272.0" y2="107.6"/><text class="wf-val wf-val-in" x="323.6" y="23.0" text-anchor="middle" data-en="+8,640" data-bn="+৮,৬৪০">+৮,৬৪০</text><text class="wf-lbl" x="323.6" y="238.0" text-anchor="middle" data-en="Received" data-bn="গৃহীত">গৃহীত</text><rect class="wf wf-out" x="438.4" y="34.0" width="103.2" height="53.0" rx="3"/><line class="wf-link" x1="375.2" y1="34.0" x2="438.4" y2="34.0"/><text class="wf-val wf-val-out" x="490.0" y="23.0" text-anchor="middle" data-en="−6,215" data-bn="−৬,২১৫">−৬,২১৫</text><text class="wf-lbl" x="490.0" y="238.0" text-anchor="middle" data-en="Issued" data-bn="ইস্যুকৃত">ইস্যুকৃত</text><rect class="wf wf-dmg" x="604.8" y="87.0" width="103.2" height="4.0" rx="3"/><line class="wf-link" x1="541.6" y1="87.0" x2="604.8" y2="87.0"/><text class="wf-val wf-val-dmg" x="656.4" y="76.0" text-anchor="middle" data-en="−312" data-bn="−৩১২">−৩১২</text><text class="wf-lbl" x="656.4" y="238.0" text-anchor="middle" data-en="Damaged" data-bn="ক্ষতিগ্রস্ত">ক্ষতিগ্রস্ত</text><rect class="wf wf-close" x="771.2" y="89.6" width="103.2" height="124.4" rx="3"/><text class="wf-val wf-val-close" x="822.8" y="78.6" text-anchor="middle" data-en="14,593" data-bn="১৪,৫৯৩">১৪,৫৯৩</text><text class="wf-lbl" x="822.8" y="238.0" text-anchor="middle" data-en="Closing balance" data-bn="সমাপনী জের">সমাপনী জের</text><line class="wf-base" x1="60" y1="214" x2="920" y2="214"/></svg></div>
+      <div class="ledger-foot">
+        <div class="lf"><span data-en="Net movement" data-bn="নিট গতিবিধি">নিট গতিবিধি</span><b data-en="2,113" data-bn="২,১১৩">২,১১৩</b></div>
+        <div class="lf"><span data-en="Turnover rate" data-bn="টার্নওভার হার">টার্নওভার হার</span><b data-en="0.46×" data-bn="০.৪৬×">০.৪৬×</b></div>
+        <div class="lf"><span data-en="Damage as share of issue" data-bn="ইস্যুর তুলনায় ক্ষতি">ইস্যুর তুলনায় ক্ষতি</span><b data-en="5.0%" data-bn="৫.০%">৫.০%</b></div>
+        <div class="lf"><span data-en="Stock value" data-bn="মজুতের মূল্য">মজুতের মূল্য</span><b data-en="৳ 6,27,75,000" data-bn="৳ ৬,২৭,৭৫,০০০">৳ ৬,২৭,৭৫,০০০</b></div>
+      </div>
+    </section>
+
+    <!-- ---------- KPI strip ---------- -->
+    <div class="grid g-4">
+        <article class="kpi kpi-accent">
+          <span class="kpi-label" data-en="Requisitions raised" data-bn="উত্থাপিত চাহিদাপত্র">উত্থাপিত চাহিদাপত্র</span>
+          <div class="kpi-value" data-en="1,284" data-bn="১,২৮৪">১,২৮৪</div>
+          <div class="kpi-foot">
+            <span class="kpi-delta" data-en="+8.4%" data-bn="+৮.৪%">+৮.৪%</span>
+            <span class="kpi-since" data-en="vs last year" data-bn="গত বছরের তুলনায়">গত বছরের তুলনায়</span>
+          </div>
+          <code class="kpi-src">requisition</code>
+        </article>
+        <article class="kpi kpi-ok">
+          <span class="kpi-label" data-en="Items received" data-bn="গৃহীত মালামাল">গৃহীত মালামাল</span>
+          <div class="kpi-value" data-en="8,640" data-bn="৮,৬৪০">৮,৬৪০</div>
+          <div class="kpi-foot">
+            <span class="kpi-delta" data-en="+12.1%" data-bn="+১২.১%">+১২.১%</span>
+            <span class="kpi-since" data-en="vs last year" data-bn="গত বছরের তুলনায়">গত বছরের তুলনায়</span>
+          </div>
+          <code class="kpi-src">purchased</code>
+        </article>
+        <article class="kpi kpi-info">
+          <span class="kpi-label" data-en="Items issued" data-bn="ইস্যুকৃত মালামাল">ইস্যুকৃত মালামাল</span>
+          <div class="kpi-value" data-en="6,215" data-bn="৬,২১৫">৬,২১৫</div>
+          <div class="kpi-foot">
+            <span class="kpi-delta" data-en="+4.7%" data-bn="+৪.৭%">+৪.৭%</span>
+            <span class="kpi-since" data-en="vs last year" data-bn="গত বছরের তুলনায়">গত বছরের তুলনায়</span>
+          </div>
+          <code class="kpi-src">issued</code>
+        </article>
+        <article class="kpi kpi-danger">
+          <span class="kpi-label" data-en="Items damaged" data-bn="ক্ষতিগ্রস্ত মালামাল">ক্ষতিগ্রস্ত মালামাল</span>
+          <div class="kpi-value" data-en="312" data-bn="৩১২">৩১২</div>
+          <div class="kpi-foot">
+            <span class="kpi-delta" data-en="−2.3%" data-bn="−২.৩%">−২.৩%</span>
+            <span class="kpi-since" data-en="vs last year" data-bn="গত বছরের তুলনায়">গত বছরের তুলনায়</span>
+          </div>
+          <code class="kpi-src">damaged</code>
+        </article></div>
+
+    <!-- ---------- trend + pipeline ---------- -->
+    <div class="grid g-32">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 data-en="Stock in and out, by month" data-bn="মাসভিত্তিক স্টক ইন ও আউট">মাসভিত্তিক স্টক ইন ও আউট</h2>
+            <p data-en="Received against issued across the fiscal year." data-bn="অর্থবছরজুড়ে গৃহীত ও ইস্যুকৃত পরিমাণ।">অর্থবছরজুড়ে গৃহীত ও ইস্যুকৃত পরিমাণ।</p>
+          </div>
+          <code class="src">item_in_out</code>
+        </div>
+        <div class="card-body">
+          <svg class="chart" viewBox="0 0 950 240" role="img" aria-labelledby="trTitle"><title id="trTitle" data-en="Monthly stock in and out" data-bn="মাসিক স্টক ইন ও আউট">মাসিক স্টক ইন ও আউট</title><line class="grid" x1="58" y1="162.5" x2="924" y2="162.5"/><text class="ax" x="46" y="166.5" text-anchor="end" data-en="350" data-bn="৩৫০">৩৫০</text><line class="grid" x1="58" y1="117.0" x2="924" y2="117.0"/><text class="ax" x="46" y="121.0" text-anchor="end" data-en="700" data-bn="৭০০">৭০০</text><line class="grid" x1="58" y1="71.5" x2="924" y2="71.5"/><text class="ax" x="46" y="75.5" text-anchor="end" data-en="1,050" data-bn="১,০৫০">১,০৫০</text><line class="grid" x1="58" y1="26.0" x2="924" y2="26.0"/><text class="ax" x="46" y="30.0" text-anchor="end" data-en="1,400" data-bn="১,৪০০">১,৪০০</text><path class="area-in" d="M58.0 137.8 L136.7 114.4 L215.5 148.2 L294.2 80.6 L372.9 128.7 L451.6 106.6 L530.4 36.4 L609.1 137.8 L687.8 145.6 L766.5 118.3 L845.3 91.0 L924.0 127.4 L924.0 208 L58.0 208 Z"/><path class="line-in" d="M58.0 137.8 L136.7 114.4 L215.5 148.2 L294.2 80.6 L372.9 128.7 L451.6 106.6 L530.4 36.4 L609.1 137.8 L687.8 145.6 L766.5 118.3 L845.3 91.0 L924.0 127.4"/><path class="line-out" d="M58.0 153.4 L136.7 141.7 L215.5 158.6 L294.2 124.8 L372.9 146.9 L451.6 140.4 L530.4 102.7 L609.1 152.1 L687.8 157.3 L766.5 137.8 L845.3 122.2 L924.0 150.2"/><circle class="dot-in" cx="58.0" cy="137.8" r="3.2"/><circle class="dot-in" cx="136.7" cy="114.4" r="3.2"/><circle class="dot-in" cx="215.5" cy="148.2" r="3.2"/><circle class="dot-in" cx="294.2" cy="80.6" r="3.2"/><circle class="dot-in" cx="372.9" cy="128.7" r="3.2"/><circle class="dot-in" cx="451.6" cy="106.6" r="3.2"/><circle class="dot-in" cx="530.4" cy="36.4" r="3.2"/><circle class="dot-in" cx="609.1" cy="137.8" r="3.2"/><circle class="dot-in" cx="687.8" cy="145.6" r="3.2"/><circle class="dot-in" cx="766.5" cy="118.3" r="3.2"/><circle class="dot-in" cx="845.3" cy="91.0" r="3.2"/><circle class="dot-in" cx="924.0" cy="127.4" r="3.2"/><circle class="dot-out" cx="58.0" cy="153.4" r="3.2"/><circle class="dot-out" cx="136.7" cy="141.7" r="3.2"/><circle class="dot-out" cx="215.5" cy="158.6" r="3.2"/><circle class="dot-out" cx="294.2" cy="124.8" r="3.2"/><circle class="dot-out" cx="372.9" cy="146.9" r="3.2"/><circle class="dot-out" cx="451.6" cy="140.4" r="3.2"/><circle class="dot-out" cx="530.4" cy="102.7" r="3.2"/><circle class="dot-out" cx="609.1" cy="152.1" r="3.2"/><circle class="dot-out" cx="687.8" cy="157.3" r="3.2"/><circle class="dot-out" cx="766.5" cy="137.8" r="3.2"/><circle class="dot-out" cx="845.3" cy="122.2" r="3.2"/><circle class="dot-out" cx="924.0" cy="150.2" r="3.2"/><text class="ax" x="58.0" y="230" text-anchor="middle" data-en="Jul" data-bn="জুলা">জুলা</text><text class="ax" x="136.7" y="230" text-anchor="middle" data-en="Aug" data-bn="আগ">আগ</text><text class="ax" x="215.5" y="230" text-anchor="middle" data-en="Sep" data-bn="সেপ্ট">সেপ্ট</text><text class="ax" x="294.2" y="230" text-anchor="middle" data-en="Oct" data-bn="অক্টো">অক্টো</text><text class="ax" x="372.9" y="230" text-anchor="middle" data-en="Nov" data-bn="নভে">নভে</text><text class="ax" x="451.6" y="230" text-anchor="middle" data-en="Dec" data-bn="ডিসে">ডিসে</text><text class="ax" x="530.4" y="230" text-anchor="middle" data-en="Jan" data-bn="জানু">জানু</text><text class="ax" x="609.1" y="230" text-anchor="middle" data-en="Feb" data-bn="ফেব">ফেব</text><text class="ax" x="687.8" y="230" text-anchor="middle" data-en="Mar" data-bn="মার্চ">মার্চ</text><text class="ax" x="766.5" y="230" text-anchor="middle" data-en="Apr" data-bn="এপ্রি">এপ্রি</text><text class="ax" x="845.3" y="230" text-anchor="middle" data-en="May" data-bn="মে">মে</text><text class="ax" x="924.0" y="230" text-anchor="middle" data-en="Jun" data-bn="জুন">জুন</text><line class="wf-base" x1="58" y1="208" x2="924" y2="208"/></svg>
+          <div class="legend">
+            <span><i class="lg-in"></i><span data-en="Received" data-bn="গৃহীত">গৃহীত</span></span>
+            <span><i class="lg-out"></i><span data-en="Issued" data-bn="ইস্যুকৃত">ইস্যুকৃত</span></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 data-en="Requisition pipeline" data-bn="চাহিদাপত্রের প্রবাহ">চাহিদাপত্রের প্রবাহ</h2>
+            <p data-en="What is waiting on someone." data-bn="কার কাছে কী অপেক্ষা করছে।">কার কাছে কী অপেক্ষা করছে।</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="pipe">
+            <div class="pipe-step">
+              <b data-en="47" data-bn="৪৭">৪৭</b>
+              <div class="pt">
+                <span data-en="Waiting for approval" data-bn="অনুমোদনের অপেক্ষায়">অনুমোদনের অপেক্ষায়</span>
+                <small data-en="Oldest has waited 9 days" data-bn="সবচেয়ে পুরোনোটি ৯ দিন ধরে">সবচেয়ে পুরোনোটি ৯ দিন ধরে</small>
+              </div>
+              <span class="pipe-go" data-en="Review" data-bn="দেখুন">দেখুন</span>
+            </div>
+            <div class="pipe-arrow"></div>
+            <div class="pipe-step">
+              <b data-en="23" data-bn="২৩">২৩</b>
+              <div class="pt">
+                <span data-en="Approved, waiting for issue" data-bn="অনুমোদিত, ইস্যুর অপেক্ষায়">অনুমোদিত, ইস্যুর অপেক্ষায়</span>
+                <small data-en="Across 4 stores" data-bn="৪টি স্টোরে">৪টি স্টোরে</small>
+              </div>
+              <span class="pipe-go" data-en="Issue" data-bn="ইস্যু করুন">ইস্যু করুন</span>
+            </div>
+            <div class="pipe-arrow"></div>
+            <div class="pipe-step">
+              <b data-en="1,214" data-bn="১,২১৪">১,২১৪</b>
+              <div class="pt">
+                <span data-en="Issued this year" data-bn="এ বছর ইস্যুকৃত">এ বছর ইস্যুকৃত</span>
+                <small data-en="Closed and recorded" data-bn="সম্পন্ন ও নথিভুক্ত">সম্পন্ন ও নথিভুক্ত</small>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ---------- category value + store donut ---------- -->
+    <div class="grid g-23">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 data-en="Stock value by category" data-bn="ক্যাটাগরিভিত্তিক মজুতের মূল্য">ক্যাটাগরিভিত্তিক মজুতের মূল্য</h2>
+            <p data-en="Current holding value, largest first." data-bn="বর্তমান মজুতের মূল্য, বড় থেকে ছোট।">বর্তমান মজুতের মূল্য, বড় থেকে ছোট।</p>
+          </div>
+          <code class="src">current-value-category-wise</code>
+        </div>
+        <div class="card-body"><ul>
+        <li class="cat-row">
+          <div class="cat-head">
+            <span class="cat-name" data-en="Computer & accessories" data-bn="কম্পিউটার ও আনুষঙ্গিক">কম্পিউটার ও আনুষঙ্গিক</span>
+            <span class="cat-val"><span class="taka">৳</span><span data-en="2,84,50,000" data-bn="২,৮৪,৫০,০০০">২,৮৪,৫০,০০০</span></span>
+          </div>
+          <div class="cat-track"><div class="cat-fill" style="width:100.0%"></div></div>
+        </li>
+        <li class="cat-row">
+          <div class="cat-head">
+            <span class="cat-name" data-en="Network equipment" data-bn="নেটওয়ার্ক সরঞ্জাম">নেটওয়ার্ক সরঞ্জাম</span>
+            <span class="cat-val"><span class="taka">৳</span><span data-en="1,42,30,000" data-bn="১,৪২,৩০,০০০">১,৪২,৩০,০০০</span></span>
+          </div>
+          <div class="cat-track"><div class="cat-fill" style="width:50.0%"></div></div>
+        </li>
+        <li class="cat-row">
+          <div class="cat-head">
+            <span class="cat-name" data-en="Furniture" data-bn="আসবাবপত্র">আসবাবপত্র</span>
+            <span class="cat-val"><span class="taka">৳</span><span data-en="96,20,000" data-bn="৯৬,২০,০০০">৯৬,২০,০০০</span></span>
+          </div>
+          <div class="cat-track"><div class="cat-fill" style="width:33.8%"></div></div>
+        </li>
+        <li class="cat-row">
+          <div class="cat-head">
+            <span class="cat-name" data-en="Electrical equipment" data-bn="বৈদ্যুতিক সরঞ্জাম">বৈদ্যুতিক সরঞ্জাম</span>
+            <span class="cat-val"><span class="taka">৳</span><span data-en="61,40,000" data-bn="৬১,৪০,০০০">৬১,৪০,০০০</span></span>
+          </div>
+          <div class="cat-track"><div class="cat-fill" style="width:21.6%"></div></div>
+        </li>
+        <li class="cat-row">
+          <div class="cat-head">
+            <span class="cat-name" data-en="Vehicle parts" data-bn="যানবাহন যন্ত্রাংশ">যানবাহন যন্ত্রাংশ</span>
+            <span class="cat-val"><span class="taka">৳</span><span data-en="24,60,000" data-bn="২৪,৬০,০০০">২৪,৬০,০০০</span></span>
+          </div>
+          <div class="cat-track"><div class="cat-fill" style="width:8.6%"></div></div>
+        </li>
+        <li class="cat-row">
+          <div class="cat-head">
+            <span class="cat-name" data-en="Stationery" data-bn="স্টেশনারি">স্টেশনারি</span>
+            <span class="cat-val"><span class="taka">৳</span><span data-en="18,75,000" data-bn="১৮,৭৫,০০০">১৮,৭৫,০০০</span></span>
+          </div>
+          <div class="cat-track"><div class="cat-fill" style="width:6.6%"></div></div>
+        </li></ul></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 data-en="Closing stock by store" data-bn="স্টোরভিত্তিক সমাপনী মজুত">স্টোরভিত্তিক সমাপনী মজুত</h2>
+            <p data-en="Where the units sit right now." data-bn="এককগুলো এখন কোথায় আছে।">এককগুলো এখন কোথায় আছে।</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="donut-wrap">
+            <svg class="donut" viewBox="0 0 180 180" role="img" aria-labelledby="dnTitle"><title id="dnTitle" data-en="Closing stock by store" data-bn="স্টোরভিত্তিক সমাপনী মজুত">স্টোরভিত্তিক সমাপনী মজুত</title><circle class="dn-track" cx="90" cy="90" r="62" fill="none" stroke-width="20"/><circle class="dn dn-accent" cx="90" cy="90" r="62" fill="none" stroke-width="20" stroke-dasharray="164.08 225.48" stroke-dashoffset="-0.00" transform="rotate(-90 90 90)"/><circle class="dn dn-ok" cx="90" cy="90" r="62" fill="none" stroke-width="20" stroke-dasharray="109.08 280.47" stroke-dashoffset="-166.58" transform="rotate(-90 90 90)"/><circle class="dn dn-warn" cx="90" cy="90" r="62" fill="none" stroke-width="20" stroke-dasharray="59.30 330.26" stroke-dashoffset="-278.16" transform="rotate(-90 90 90)"/><circle class="dn dn-info" cx="90" cy="90" r="62" fill="none" stroke-width="20" stroke-dasharray="47.10 342.46" stroke-dashoffset="-339.96" transform="rotate(-90 90 90)"/><text class="dn-total" x="90" y="88" text-anchor="middle" data-en="14,593" data-bn="১৪,৫৯৩">১৪,৫৯৩</text><text class="dn-cap" x="90" y="108" text-anchor="middle" data-en="units in stock" data-bn="একক মজুত">একক মজুত</text></svg>
+            <ul style="flex:1;min-width:220px">
+        <li class="lg-row">
+          <span class="lg-dot lg-accent"></span>
+          <span class="lg-name" data-en="Main store" data-bn="প্রধান স্টোর">প্রধান স্টোর</span>
+          <span class="lg-val" data-en="6,240" data-bn="৬,২৪০">৬,২৪০</span>
+          <span class="lg-pct" data-en="42.8%" data-bn="৪২.৮%">৪২.৮%</span>
+        </li>
+        <li class="lg-row">
+          <span class="lg-dot lg-ok"></span>
+          <span class="lg-name" data-en="ICT store" data-bn="আইসিটি স্টোর">আইসিটি স্টোর</span>
+          <span class="lg-val" data-en="4,180" data-bn="৪,১৮০">৪,১৮০</span>
+          <span class="lg-pct" data-en="28.6%" data-bn="২৮.৬%">২৮.৬%</span>
+        </li>
+        <li class="lg-row">
+          <span class="lg-dot lg-warn"></span>
+          <span class="lg-name" data-en="Furniture store" data-bn="ফার্নিচার স্টোর">ফার্নিচার স্টোর</span>
+          <span class="lg-val" data-en="2,315" data-bn="২,৩১৫">২,৩১৫</span>
+          <span class="lg-pct" data-en="15.9%" data-bn="১৫.৯%">১৫.৯%</span>
+        </li>
+        <li class="lg-row">
+          <span class="lg-dot lg-info"></span>
+          <span class="lg-name" data-en="Stationery store" data-bn="স্টেশনারি স্টোর">স্টেশনারি স্টোর</span>
+          <span class="lg-val" data-en="1,858" data-bn="১,৮৫৮">১,৮৫৮</span>
+          <span class="lg-pct" data-en="12.7%" data-bn="১২.৭%">১২.৭%</span>
+        </li></ul>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ---------- reorder attention list ---------- -->
+    <section class="card" style="margin-bottom:16px">
+      <div class="card-head">
+        <div>
+          <h2 data-en="Items to reorder" data-bn="যেসব আইটেম পুনরায় ক্রয় করতে হবে">যেসব আইটেম পুনরায় ক্রয় করতে হবে</h2>
+          <p data-en="Ordered by how far below the reorder level each item has fallen." data-bn="রিওর্ডার লেভেল থেকে কতটা নিচে নেমেছে সেই অনুযায়ী সাজানো।">রিওর্ডার লেভেল থেকে কতটা নিচে নেমেছে সেই অনুযায়ী সাজানো।</p>
+        </div>
+        <code class="src">reorder-level-report</code>
+      </div>
+      <div class="card-body"><ul>
+        <li class="ro-row ro-critical">
+          <div class="ro-main">
+            <div class="ro-line">
+              <span class="ro-name" data-en="HP 88A toner cartridge" data-bn="টোনার কার্তুজ HP 88A">টোনার কার্তুজ HP 88A</span>
+              <span class="ro-code">IT-CON-011</span>
+            </div>
+            <div class="ro-meta">
+              <span class="ro-store" data-en="ICT store" data-bn="আইসিটি স্টোর">আইসিটি স্টোর</span>
+              <span class="ro-sep">·</span>
+              <span class="ro-qty">
+                <span data-en="8" data-bn="৮">৮</span>
+                <span class="ro-unit" data-en="pcs" data-bn="পিস">পিস</span>
+                <span class="ro-of" data-en="of 40 reorder level" data-bn="/ ৪০ রিওর্ডার লেভেল">/ ৪০ রিওর্ডার লেভেল</span>
+              </span>
+            </div>
+            <div class="ro-track"><div class="ro-fill" style="width:20.0%"></div></div>
+          </div>
+          <span class="ro-flag" data-en="Order now" data-bn="এখনই ক্রয় করুন">এখনই ক্রয় করুন</span>
+        </li>
+        <li class="ro-row ro-critical">
+          <div class="ro-main">
+            <div class="ro-line">
+              <span class="ro-name" data-en="A4 paper (ream)" data-bn="এ৪ কাগজ (রিম)">এ৪ কাগজ (রিম)</span>
+              <span class="ro-code">STN-004</span>
+            </div>
+            <div class="ro-meta">
+              <span class="ro-store" data-en="Stationery store" data-bn="স্টেশনারি স্টোর">স্টেশনারি স্টোর</span>
+              <span class="ro-sep">·</span>
+              <span class="ro-qty">
+                <span data-en="45" data-bn="৪৫">৪৫</span>
+                <span class="ro-unit" data-en="ream" data-bn="রিম">রিম</span>
+                <span class="ro-of" data-en="of 200 reorder level" data-bn="/ ২০০ রিওর্ডার লেভেল">/ ২০০ রিওর্ডার লেভেল</span>
+              </span>
+            </div>
+            <div class="ro-track"><div class="ro-fill" style="width:22.5%"></div></div>
+          </div>
+          <span class="ro-flag" data-en="Order now" data-bn="এখনই ক্রয় করুন">এখনই ক্রয় করুন</span>
+        </li>
+        <li class="ro-row ro-low">
+          <div class="ro-main">
+            <div class="ro-line">
+              <span class="ro-name" data-en="UPS battery 12V" data-bn="ইউপিএস ব্যাটারি ১২V">ইউপিএস ব্যাটারি ১২V</span>
+              <span class="ro-code">IT-PWR-007</span>
+            </div>
+            <div class="ro-meta">
+              <span class="ro-store" data-en="ICT store" data-bn="আইসিটি স্টোর">আইসিটি স্টোর</span>
+              <span class="ro-sep">·</span>
+              <span class="ro-qty">
+                <span data-en="14" data-bn="১৪">১৪</span>
+                <span class="ro-unit" data-en="pcs" data-bn="পিস">পিস</span>
+                <span class="ro-of" data-en="of 30 reorder level" data-bn="/ ৩০ রিওর্ডার লেভেল">/ ৩০ রিওর্ডার লেভেল</span>
+              </span>
+            </div>
+            <div class="ro-track"><div class="ro-fill" style="width:46.7%"></div></div>
+          </div>
+          <span class="ro-flag" data-en="Below low level" data-bn="নিম্ন সীমার নিচে">নিম্ন সীমার নিচে</span>
+        </li>
+        <li class="ro-row ro-low">
+          <div class="ro-main">
+            <div class="ro-line">
+              <span class="ro-name" data-en="Cat6 network cable" data-bn="ক্যাট৬ নেটওয়ার্ক ক্যাবল">ক্যাট৬ নেটওয়ার্ক ক্যাবল</span>
+              <span class="ro-code">IT-NET-023</span>
+            </div>
+            <div class="ro-meta">
+              <span class="ro-store" data-en="ICT store" data-bn="আইসিটি স্টোর">আইসিটি স্টোর</span>
+              <span class="ro-sep">·</span>
+              <span class="ro-qty">
+                <span data-en="320" data-bn="৩২০">৩২০</span>
+                <span class="ro-unit" data-en="m" data-bn="মিটার">মিটার</span>
+                <span class="ro-of" data-en="of 1,000 reorder level" data-bn="/ ১,০০০ রিওর্ডার লেভেল">/ ১,০০০ রিওর্ডার লেভেল</span>
+              </span>
+            </div>
+            <div class="ro-track"><div class="ro-fill" style="width:32.0%"></div></div>
+          </div>
+          <span class="ro-flag" data-en="Below low level" data-bn="নিম্ন সীমার নিচে">নিম্ন সীমার নিচে</span>
+        </li>
+        <li class="ro-row ro-watch">
+          <div class="ro-main">
+            <div class="ro-line">
+              <span class="ro-name" data-en="Ballpoint pen" data-bn="বলপয়েন্ট কলম">বলপয়েন্ট কলম</span>
+              <span class="ro-code">STN-002</span>
+            </div>
+            <div class="ro-meta">
+              <span class="ro-store" data-en="Stationery store" data-bn="স্টেশনারি স্টোর">স্টেশনারি স্টোর</span>
+              <span class="ro-sep">·</span>
+              <span class="ro-qty">
+                <span data-en="260" data-bn="২৬০">২৬০</span>
+                <span class="ro-unit" data-en="pcs" data-bn="পিস">পিস</span>
+                <span class="ro-of" data-en="of 500 reorder level" data-bn="/ ৫০০ রিওর্ডার লেভেল">/ ৫০০ রিওর্ডার লেভেল</span>
+              </span>
+            </div>
+            <div class="ro-track"><div class="ro-fill" style="width:52.0%"></div></div>
+          </div>
+          <span class="ro-flag" data-en="Near low level" data-bn="নিম্ন সীমার কাছে">নিম্ন সীমার কাছে</span>
+        </li></ul></div>
+    </section>
+
+    <!-- ---------- recent movement ---------- -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2 data-en="Recent stock movement" data-bn="সাম্প্রতিক স্টক গতিবিধি">সাম্প্রতিক স্টক গতিবিধি</h2>
+          <p data-en="Latest entries in the stock ledger." data-bn="স্টক লেজারের সর্বশেষ এন্ট্রি।">স্টক লেজারের সর্বশেষ এন্ট্রি।</p>
+        </div>
+        <code class="src">stock-ledger-report</code>
+      </div>
+      <div class="card-body">
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-en="Date" data-bn="তারিখ">তারিখ</th>
+                <th data-en="Reference" data-bn="রেফারেন্স">রেফারেন্স</th>
+                <th data-en="Item" data-bn="আইটেম">আইটেম</th>
+                <th data-en="Store" data-bn="স্টোর">স্টোর</th>
+                <th data-en="Type" data-bn="ধরন">ধরন</th>
+                <th class="r" data-en="In" data-bn="ইন">ইন</th>
+                <th class="r" data-en="Out" data-bn="আউট">আউট</th>
+                <th class="r" data-en="Balance" data-bn="জের">জের</th>
+              </tr>
+            </thead>
+            <tbody>
+        <tr>
+          <td class="mv-date" data-en="18/06/2020" data-bn="১৮/০৬/২০২০">১৮/০৬/২০২০</td>
+          <td class="mv-ref">MRR-2020-0412</td>
+          <td><span data-en="Dell OptiPlex 3070" data-bn="ডেল অপ্টিপ্লেক্স ৩০৭০">ডেল অপ্টিপ্লেক্স ৩০৭০</span></td>
+          <td class="mv-store"><span data-en="Main store" data-bn="প্রধান স্টোর">প্রধান স্টোর</span></td>
+          <td><span class="tag tag-ok" data-en="receive" data-bn="গ্রহণ">গ্রহণ</span></td>
+          <td class="mv-num mv-in"><span data-en="25" data-bn="২৫">২৫</span></td>
+          <td class="mv-num mv-empty">—</td>
+          <td class="mv-num mv-bal"><span data-en="6,240" data-bn="৬,২৪০">৬,২৪০</span></td>
+        </tr>
+        <tr>
+          <td class="mv-date" data-en="17/06/2020" data-bn="১৭/০৬/২০২০">১৭/০৬/২০২০</td>
+          <td class="mv-ref">ISS-2020-1188</td>
+          <td><span data-en="HP 88A toner cartridge" data-bn="টোনার কার্তুজ HP 88A">টোনার কার্তুজ HP 88A</span></td>
+          <td class="mv-store"><span data-en="ICT store" data-bn="আইসিটি স্টোর">আইসিটি স্টোর</span></td>
+          <td><span class="tag tag-accent" data-en="issue" data-bn="ইস্যু">ইস্যু</span></td>
+          <td class="mv-num mv-empty">—</td>
+          <td class="mv-num mv-out"><span data-en="12" data-bn="১২">১২</span></td>
+          <td class="mv-num mv-bal"><span data-en="4,180" data-bn="৪,১৮০">৪,১৮০</span></td>
+        </tr>
+        <tr>
+          <td class="mv-date" data-en="17/06/2020" data-bn="১৭/০৬/২০২০">১৭/০৬/২০২০</td>
+          <td class="mv-ref">TRF-2020-0071</td>
+          <td><span data-en="Executive chair" data-bn="নির্বাহী চেয়ার">নির্বাহী চেয়ার</span></td>
+          <td class="mv-store"><span data-en="Furniture store" data-bn="ফার্নিচার স্টোর">ফার্নিচার স্টোর</span></td>
+          <td><span class="tag tag-info" data-en="transfer" data-bn="স্থানান্তর">স্থানান্তর</span></td>
+          <td class="mv-num mv-empty">—</td>
+          <td class="mv-num mv-out"><span data-en="6" data-bn="৬">৬</span></td>
+          <td class="mv-num mv-bal"><span data-en="2,315" data-bn="২,৩১৫">২,৩১৫</span></td>
+        </tr>
+        <tr>
+          <td class="mv-date" data-en="16/06/2020" data-bn="১৬/০৬/২০২০">১৬/০৬/২০২০</td>
+          <td class="mv-ref">DMG-2020-0033</td>
+          <td><span data-en="UPS battery 12V" data-bn="ইউপিএস ব্যাটারি ১২V">ইউপিএস ব্যাটারি ১২V</span></td>
+          <td class="mv-store"><span data-en="ICT store" data-bn="আইসিটি স্টোর">আইসিটি স্টোর</span></td>
+          <td><span class="tag tag-danger" data-en="damage" data-bn="ক্ষতি">ক্ষতি</span></td>
+          <td class="mv-num mv-empty">—</td>
+          <td class="mv-num mv-out"><span data-en="3" data-bn="৩">৩</span></td>
+          <td class="mv-num mv-bal"><span data-en="4,192" data-bn="৪,১৯২">৪,১৯২</span></td>
+        </tr>
+        <tr>
+          <td class="mv-date" data-en="16/06/2020" data-bn="১৬/০৬/২০২০">১৬/০৬/২০২০</td>
+          <td class="mv-ref">MRR-2020-0411</td>
+          <td><span data-en="A4 paper (ream)" data-bn="এ৪ কাগজ (রিম)">এ৪ কাগজ (রিম)</span></td>
+          <td class="mv-store"><span data-en="Stationery store" data-bn="স্টেশনারি স্টোর">স্টেশনারি স্টোর</span></td>
+          <td><span class="tag tag-ok" data-en="receive" data-bn="গ্রহণ">গ্রহণ</span></td>
+          <td class="mv-num mv-in"><span data-en="150" data-bn="১৫০">১৫০</span></td>
+          <td class="mv-num mv-empty">—</td>
+          <td class="mv-num mv-bal"><span data-en="1,858" data-bn="১,৮৫৮">১,৮৫৮</span></td>
+        </tr>
+        <tr>
+          <td class="mv-date" data-en="15/06/2020" data-bn="১৫/০৬/২০২০">১৫/০৬/২০২০</td>
+          <td class="mv-ref">ISS-2020-1187</td>
+          <td><span data-en="Cat6 network cable" data-bn="ক্যাট৬ নেটওয়ার্ক ক্যাবল">ক্যাট৬ নেটওয়ার্ক ক্যাবল</span></td>
+          <td class="mv-store"><span data-en="ICT store" data-bn="আইসিটি স্টোর">আইসিটি স্টোর</span></td>
+          <td><span class="tag tag-accent" data-en="issue" data-bn="ইস্যু">ইস্যু</span></td>
+          <td class="mv-num mv-empty">—</td>
+          <td class="mv-num mv-out"><span data-en="180" data-bn="১৮০">১৮০</span></td>
+          <td class="mv-num mv-bal"><span data-en="4,195" data-bn="৪,১৯৫">৪,১৯৫</span></td>
+        </tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ============ FOOTER + THEME SWITCHER ============ -->
+  <footer class="foot">
+    <span><span data-en="Powered by" data-bn="কারিগরি সহায়তায়">কারিগরি সহায়তায়</span> <a href="#">Spectrum</a></span>
+    <div class="switch">
+      <span class="switch-label" data-en="Theme" data-bn="থিম">থিম</span>
+      <div class="switch-group" role="group" aria-label="Theme"><button class="switch-btn" type="button" data-theme="light" aria-pressed="false" data-en="Light" data-bn="হালকা">হালকা</button><button class="switch-btn" type="button" data-theme="dark" aria-pressed="false" data-en="Dark" data-bn="গাঢ়">গাঢ়</button><button class="switch-btn" type="button" data-theme="classic" aria-pressed="false" data-en="Classic" data-bn="ক্লাসিক">ক্লাসিক</button></div>
+    </div>
+  </footer>
+
+</div>
+<script>
+(function () {
+  var root = document.documentElement;
+
+  /* NOTE FOR THE ANGULAR PORT: the real app persists the choice to
+     localStorage under 'inv-theme' (inside try/catch). These preview files
+     deliberately do NOT persist, so each file always opens in its own theme. */
+  function readTheme() { return DEFAULT_THEME; }
+  function setTheme(t) {
+    root.dataset.theme = t;
+    document.querySelectorAll('.switch-btn').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.theme === t));
+    });
+  }
+
+  function applyLang(lang) {
+    root.lang = lang === 'en' ? 'en' : 'bn';
+    document.querySelectorAll('[data-bn][data-en]').forEach(function (el) {
+      el.textContent = lang === 'en' ? el.dataset.en : el.dataset.bn;
+    });
+    document.querySelectorAll('[data-bn-ph][data-en-ph]').forEach(function (el) {
+      el.placeholder = lang === 'en' ? el.dataset.enPh : el.dataset.bnPh;
+    });
+    var tog = document.getElementById('langToggle');
+    if (tog) tog.querySelector('.lang-text').textContent = lang === 'en' ? 'বাংলা' : 'English';
+  }
+  var _lang = 'bn';
+  function readLang() { return _lang; }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    setTheme(readTheme());
+    applyLang(readLang());
+
+    document.querySelectorAll('.switch-btn').forEach(function (b) {
+      b.addEventListener('click', function () { setTheme(b.dataset.theme); });
+    });
+    var tog = document.getElementById('langToggle');
+    if (tog) tog.addEventListener('click', function () {
+      _lang = (_lang === 'en' ? 'bn' : 'en'); applyLang(_lang);
+    });
+    var rt = document.getElementById('railToggle');
+    if (rt) rt.addEventListener('click', function () {
+      document.getElementById('rail').classList.toggle('open');
+    });
+  });
+})();
+</script>
+</body>
+</html>

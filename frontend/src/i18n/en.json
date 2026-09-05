@@ -1,0 +1,62 @@
+{
+  "brand": {
+    "title": "Inventory",
+    "org": "GRP · BCC"
+  },
+  "nav": {
+    "operations": "OPERATIONS",
+    "consumer": "Consumer",
+    "pendingApproval": "Pending approval",
+    "storeKeeping": "Store keeping",
+    "transfer": "Store-to-store transfer",
+    "stockManagement": "Stock management",
+    "control": "CONTROL",
+    "physicalInventory": "Physical inventory",
+    "return": "Return",
+    "others": "Others",
+    "reports": "Reports",
+    "administration": "ADMINISTRATION",
+    "settings": "Settings",
+    "stores": "Stores",
+    "adminDashboard": "Admin dashboard"
+  },
+  "header": {
+    "orgName": "Bangladesh Computer Council",
+    "orgSub": "ICT Division · Ministry of Posts, Telecommunications and IT",
+    "searchPlaceholder": "Search items, stores, references",
+    "toggleNav": "Toggle navigation",
+    "notifications": "Notifications",
+    "toggleLanguage": "Switch to Bengali"
+  },
+  "common": {
+    "bengaliName": "বাংলা",
+    "englishName": "English"
+  },
+  "footer": {
+    "poweredBy": "Powered by",
+    "brand": "Spectrum",
+    "themeLabel": "Theme"
+  },
+  "theme": {
+    "spectrum": "Spectrum",
+    "light": "Light",
+    "dark": "Dark",
+    "default": "Default"
+  },
+  "auth": {
+    "loginTitle": "Sign in",
+    "loginSubtitle": "Spectrum Inventory Management System",
+    "usernameLabel": "Username or email",
+    "passwordLabel": "Password",
+    "loginButton": "Sign in",
+    "loginError": "Invalid username or password.",
+    "tooManyAttempts": "Too many failed attempts. Try again later.",
+    "genericError": "Something went wrong. Please try again.",
+    "logoutButton": "Sign out"
+  },
+  "dashboard": {
+    "title": "Administrative dashboard",
+    "placeholder": "Phase 0 is the foundation: authentication, warehouses, locations, roles, and themes. Inventory features arrive in later phases.",
+    "signedInAs": "Signed in as"
+  }
+}

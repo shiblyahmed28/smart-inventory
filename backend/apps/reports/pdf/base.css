@@ -1,0 +1,52 @@
+/* Base stylesheet for every PDF report/challan (CLAUDE.md §10, §12).
+   Bengali conjuncts need real shaping — Noto Sans Bengali is bundled here
+   rather than relying on a system font, since production runs on a
+   CentOS 7 VM that may not have one installed. */
+
+@font-face {
+  font-family: 'Noto Sans Bengali';
+  src: url('__BENGALI_FONT_URL__') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: 'Noto Sans Bengali';
+  src: url('__LATIN_FONT_URL__') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  unicode-range: U+0000-00FF;
+}
+
+@page {
+  size: A4;
+  margin: 18mm 16mm;
+}
+
+body {
+  font-family: 'Noto Sans Bengali', 'Noto Sans', DejaVu Sans, sans-serif;
+  font-size: 12pt;
+  line-height: 1.6;
+  color: #111;
+}
+
+h1, h2 {
+  font-weight: 600;
+  margin: 0 0 8pt;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 10pt;
+}
+th, td {
+  border: 1px solid #999;
+  padding: 4pt 8pt;
+  text-align: left;
+}
+th {
+  background: #eee;
+}
+.line {
+  margin: 4pt 0;
+}

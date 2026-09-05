@@ -1,0 +1,83 @@
+/* ============================================================
+   TOKENS — every colour in the UI is one of these.
+   Themes are variable sets selected by [data-theme] on <html>.
+   light/dark/spectrum copied verbatim from docs/reference/inv-mockup.html
+   (mockup's [data-theme="classic"] is our "spectrum" — CLAUDE.md §11).
+   ============================================================ */
+:root, [data-theme="light"] {
+  --bg:#F4F6F8; --surface:#FFFFFF; --surface-2:#EDF0F4; --surface-3:#E3E8EF;
+  --line:#D7DDE5; --line-soft:#E7EBF0;
+  --ink:#0C1017; --body:#1D2530; --muted:#4A5563; --faint:#6E7A88;
+  --accent:#1F4491; --accent-soft:#163570; --accent-tint:#E6ECF7;
+  --ok:#1B6A4E; --ok-tint:#E2F0EA;
+  --warn:#8A5A05; --warn-tint:#F9F0DC;
+  --danger:#93261F; --danger-tint:#F9E7E5;
+  --info:#1B5C82; --info-tint:#E3EFF6;
+  --seal:#8A6A1F;
+  --sidebar:#FFFFFF; --sidebar-line:#E4E9EF; --sidebar-ink:#1D2530;
+  --sidebar-muted:#5A6675; --sidebar-label:#8A96A5;
+  --sidebar-hover:#EDF0F4; --sidebar-active-bg:#E6ECF7; --sidebar-active-ink:#1F4491;
+  --header:#FFFFFF; --header-ink:#1D2530; --header-line:#DFE4EB;
+  --shadow:0 1px 2px rgba(12,16,23,.05);
+}
+[data-theme="dark"] {
+  --bg:#0E1218; --surface:#161D27; --surface-2:#1D2530; --surface-3:#25303D;
+  --line:#2A3441; --line-soft:#222B36;
+  --ink:#EEF2F7; --body:#C3CCD8; --muted:#8B97A6; --faint:#6A7583;
+  --accent:#7BA5EC; --accent-soft:#5480C9; --accent-tint:#182338;
+  --ok:#5FBF95; --ok-tint:#152720;
+  --warn:#D9A441; --warn-tint:#2A2318;
+  --danger:#E58A84; --danger-tint:#2C1E1D;
+  --info:#77ACD2; --info-tint:#16242E;
+  --seal:#C9A961;
+  --sidebar:#131922; --sidebar-line:#232D39; --sidebar-ink:#DDE4EC;
+  --sidebar-muted:#8B97A6; --sidebar-label:#6A7583;
+  --sidebar-hover:#1C2531; --sidebar-active-bg:#1E2C44; --sidebar-active-ink:#9CBDF3;
+  --header:#131922; --header-ink:#DDE4EC; --header-line:#232D39;
+  --shadow:0 1px 2px rgba(0,0,0,.4);
+}
+[data-theme="spectrum"] {
+  /* the familiar GRP navy shell, refreshed — dark rail, light page */
+  --bg:#EDF1F5; --surface:#FFFFFF; --surface-2:#F3F6F9; --surface-3:#E6EBF1;
+  --line:#C9D2DD; --line-soft:#E1E7EE;
+  --ink:#161B29; --body:#36435A; --muted:#58657A; --faint:#8A95A5;
+  --accent:#1A6C9E; --accent-soft:#12547B; --accent-tint:#E1EFF7;
+  --ok:#1D6B4B; --ok-tint:#E2F0E9;
+  --warn:#8C5C0A; --warn-tint:#FAF1DE;
+  --danger:#94302A; --danger-tint:#FAE9E7;
+  --info:#1B5C82; --info-tint:#E3EFF6;
+  --seal:#8A6A1F;
+  --sidebar:#1E2440; --sidebar-line:#2A3157; --sidebar-ink:#DCE3F2;
+  --sidebar-muted:#98A3C4; --sidebar-label:#7886AD;
+  --sidebar-hover:#27305A; --sidebar-active-bg:#2E3A6E; --sidebar-active-ink:#8FC4E8;
+  --header:#1A2038; --header-ink:#E4E9F5; --header-line:#2A3157;
+  --shadow:0 1px 3px rgba(22,27,41,.10);
+}
+[data-theme="default"] {
+  /* neutral slate/teal — distinct from spectrum's navy rail: light sidebar, teal accent */
+  --bg:#F1F4F3; --surface:#FFFFFF; --surface-2:#E9EEEC; --surface-3:#DEE6E3;
+  --line:#CBD5D1; --line-soft:#DCE3E0;
+  --ink:#111827; --body:#334155; --muted:#64748B; --faint:#94A3B8;
+  --accent:#0F766E; --accent-soft:#0B5A54; --accent-tint:#E6F4F2;
+  --ok:#15803D; --ok-tint:#E3F5E9;
+  --warn:#A16207; --warn-tint:#FBF0DC;
+  --danger:#B91C1C; --danger-tint:#FBE7E7;
+  --info:#0E7490; --info-tint:#E1F3F7;
+  --seal:#8A6A1F;
+  --sidebar:#FFFFFF; --sidebar-line:#DCE3E0; --sidebar-ink:#334155;
+  --sidebar-muted:#64748B; --sidebar-label:#94A3B8;
+  --sidebar-hover:#E9EEEC; --sidebar-active-bg:#E6F4F2; --sidebar-active-ink:#0F766E;
+  --header:#FFFFFF; --header-ink:#334155; --header-line:#DCE3E0;
+  --shadow:0 1px 2px rgba(17,24,39,.05);
+}
+
+/* ============================================================
+   TYPE
+   Bengali is the primary script. Both Noto faces carry matching
+   Latin glyphs, which is what lets bn and en sit together.
+   ============================================================ */
+:root {
+  --serif:'Tiro Bangla','Noto Serif Bengali',Georgia,serif;
+  --sans:'Noto Sans Bengali',system-ui,-apple-system,'Segoe UI',sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,'SFMono-Regular',Menlo,monospace;
+}

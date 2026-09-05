@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: sims
+      POSTGRES_USER: sims
+      POSTGRES_PASSWORD: sims
+    ports:
+      - "5436:5432"
+    volumes:
+      - sims_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sims -d sims"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7
+    ports:
+      - "6380:6379"
+    volumes:
+      - sims_redisdata:/data
+
+volumes:
+  sims_pgdata:
+  sims_redisdata:

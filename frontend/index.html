@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="bn">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      /* Applied before paint so there is no flash of the wrong theme.
+         try/catch because some government machines run with cookies/storage
+         restricted (CLAUDE.md §11). */
+      (function () {
+        var DEFAULT_THEME = 'spectrum';
+        try {
+          var match = document.cookie.match(/(?:^|; )sims-theme=([^;]+)/);
+          document.documentElement.dataset.theme = match ? decodeURIComponent(match[1]) : DEFAULT_THEME;
+        } catch (e) {
+          document.documentElement.dataset.theme = DEFAULT_THEME;
+        }
+      })();
+    </script>
+    <title>SIMS — Spectrum Inventory Management System</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

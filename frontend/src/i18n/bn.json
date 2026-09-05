@@ -1,0 +1,62 @@
+{
+  "brand": {
+    "title": "ইনভেন্টরি",
+    "org": "GRP · BCC"
+  },
+  "nav": {
+    "operations": "পরিচালনা",
+    "consumer": "ব্যবহারকারী",
+    "pendingApproval": "অনুমোদন অপেক্ষমান",
+    "storeKeeping": "স্টোর কিপিং",
+    "transfer": "স্টোর থেকে স্টোরে স্থানান্তর",
+    "stockManagement": "স্টক ব্যবস্থাপনা",
+    "control": "নিয়ন্ত্রণ",
+    "physicalInventory": "ফিজিক্যাল ইনভেন্টরি",
+    "return": "ফেরৎ",
+    "others": "অন্যান্য",
+    "reports": "রিপোর্টস",
+    "administration": "প্রশাসন",
+    "settings": "সেটিংস",
+    "stores": "স্টোর",
+    "adminDashboard": "প্রশাসনিক ড্যাশবোর্ড"
+  },
+  "header": {
+    "orgName": "বাংলাদেশ কম্পিউটার কাউন্সিল",
+    "orgSub": "আইসিটি বিভাগ · ডাক, টেলিযোগাযোগ ও তথ্যপ্রযুক্তি মন্ত্রণালয়",
+    "searchPlaceholder": "আইটেম, স্টোর, রেফারেন্স খুঁজুন",
+    "toggleNav": "নেভিগেশন টগল করুন",
+    "notifications": "বিজ্ঞপ্তি",
+    "toggleLanguage": "ইংরেজিতে পরিবর্তন করুন"
+  },
+  "common": {
+    "bengaliName": "বাংলা",
+    "englishName": "English"
+  },
+  "footer": {
+    "poweredBy": "কারিগরি সহায়তায়",
+    "brand": "Spectrum",
+    "themeLabel": "থিম"
+  },
+  "theme": {
+    "spectrum": "স্পেকট্রাম",
+    "light": "হালকা",
+    "dark": "গাঢ়",
+    "default": "ডিফল্ট"
+  },
+  "auth": {
+    "loginTitle": "সাইন ইন",
+    "loginSubtitle": "স্পেকট্রাম ইনভেন্টরি ব্যবস্থাপনা সিস্টেম",
+    "usernameLabel": "ইউজারনেম বা ইমেইল",
+    "passwordLabel": "পাসওয়ার্ড",
+    "loginButton": "সাইন ইন",
+    "loginError": "ইউজারনেম বা পাসওয়ার্ড সঠিক নয়।",
+    "tooManyAttempts": "অনেকবার ব্যর্থ চেষ্টা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।",
+    "genericError": "কিছু একটা ভুল হয়েছে। আবার চেষ্টা করুন।",
+    "logoutButton": "সাইন আউট"
+  },
+  "dashboard": {
+    "title": "প্রশাসনিক ড্যাশবোর্ড",
+    "placeholder": "ফেজ ০ হলো ভিত্তি: প্রমাণীকরণ, গুদাম, অবস্থান, ভূমিকা এবং থিম। ইনভেন্টরি সুবিধাগুলো পরবর্তী ফেজে আসবে।",
+    "signedInAs": "সাইন ইন করা আছে"
+  }
+}
