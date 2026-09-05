@@ -13,9 +13,12 @@ production VM. Read CLAUDE.md first — this file is the "how", not the "why".
   natively; see CLAUDE.md §2 for why)
 - Python 3.12+ (Django 5.1 officially supports 3.10–3.13)
 - Node.js 20+ and npm
-- `poppler-utils` — only needed to convert the Bengali PDF smoke test to PNG
-  for visual/CI inspection (`sudo apt install poppler-utils`). WeasyPrint
-  itself needs no system packages at all — see "WeasyPrint" below.
+- `poppler-utils` — needed for `pdftoppm`: the Bengali PDF smoke test's
+  PNG conversion (`sudo apt install poppler-utils`), and, as of Phase 1,
+  the live label-sheet preview endpoint
+  (`GET /api/catalog/labels/preview/`) too — that one runs in production,
+  not just in dev/CI. WeasyPrint itself still needs no system packages at
+  all — see "WeasyPrint" below.
 
 ### Backend
 
@@ -77,9 +80,12 @@ using only the bundled `Noto Sans Bengali` font — see
 `apps/reports/pdf/base.css`.
 
 The only *additional* system package needed in this project is
-`poppler-utils`, and only because the smoke-test command converts the
-rendered PDF to PNG via `pdftoppm` for easy visual/CI inspection — production
-report generation only ever needs the PDF, not the PNG.
+`poppler-utils`. It started out as a dev/CI-only need (the smoke-test
+command's PDF→PNG conversion via `pdftoppm`), but Phase 1's label-sheet
+preview endpoint calls the same `pdftoppm` binary at request time in
+production — so unlike report PDFs (which never need the PNG step),
+`poppler-utils` must be present on whatever host actually serves the API,
+not only on dev/CI machines.
 
 ---
 
@@ -119,8 +125,9 @@ yum install epel-release
 yum install poppler-utils
 ```
 
-(Again, this is only for PNG conversion in the smoke-test command — not
-needed for production PDF report generation itself.)
+(As noted above, this is needed in production too as of Phase 1 — the
+label-sheet preview endpoint shells out to `pdftoppm` at request time, not
+only the dev/CI smoke-test command.)
 
 ### Fonts
 

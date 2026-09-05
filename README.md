@@ -35,6 +35,44 @@ create roles with warehouse access, switch language and theme, and render a
 correct Bengali PDF. That's it — and per CLAUDE.md, that's the correct amount
 for this phase.
 
+## What Phase 1 covers
+
+Phase 1 is the catalog — everything that describes *what* an item is and
+how it is identified. **There is still no stock and no quantities anywhere
+in the system.** `Item` has no `qty_on_hand` field; on-hand quantity is
+derived from the ledger starting in Phase 2, and a denormalised copy here
+would just drift.
+
+- Global (not warehouse-scoped) `Category` tree and `UoM` with per-category
+  ratio conversion (`convert(qty, from_uom, to_uom)`); packaging is a
+  separate per-item concept (`ItemPackaging`) — see CLAUDE.md §8 and
+  ADR-0006
+- `Item` with auto-generated, per-category SKUs (`{category_code}-{seq}`),
+  immutability hooks for `tracking`/`base_uom` stubbed ready for Phase 2's
+  stock-exists check
+- `CustomFieldDefinition` — ad-hoc per-datatype-validated fields on
+  `Item.custom_fields`, with `is_unique=True` writing (never applying) a
+  partial-unique-index migration for an administrator to review — ADR-0008
+- `Identifier` (barcode/QR/RFID/BLE) with issue/attach/retire/resolve;
+  Code128-only generation (never EAN-13/UPC-A — those number spaces belong
+  to GS1) with a mod-43 check character — ADR-0007
+- SVG barcode/QR rendering with a real minimum module width, correct quiet
+  zones, and EAN-13/UPC-A checksum validation for reading manufacturer codes
+- Label sheet PDF generation (WeasyPrint) with `start_offset` so a
+  partly-used physical sheet can be reused, plus a live PNG preview endpoint
+- Full catalog UI: category tree, UoM list, custom field admin, item
+  list/form (sections for stock rules, cost — gated on `core.view_costs` —
+  packaging, custom fields, identifiers), a label-printing screen with a
+  click-to-position start-offset grid, and CSV/XLSX bulk import with a
+  mandatory dry run and an all-or-nothing confirm
+- `make demo` now seeds ~60 items across 8 categories, mixing all three
+  tracking modes, with Bengali names, packaging on several, two custom
+  fields, and a generated barcode on every item
+
+**The physical test that matters for this phase isn't in the test suite**:
+print a real label sheet at 100% scale and scan it with a real USB scanner.
+See `docs/phases/PHASE-1.md`'s closing section.
+
 ## Running it
 
 See `SETUP.md` for prerequisites (Docker, Python 3.12+, Node 20+,
@@ -68,11 +106,11 @@ not just their overlap.
 
 ## Not yet implemented
 
-Everything outside Phase 0's scope, per the phase plan in CLAUDE.md §14:
+Everything outside Phase 0/1's scope, per the phase plan in CLAUDE.md §14:
 
-- **Catalog** (Item, UoM, Identifier/barcode, QR, label printing) — Phase 1
 - **Stock ledger** (`StockMovement`, `post_movement`, `StockLevel`, USB
-  scanner mass scan) — Phase 2
+  scanner mass scan) — Phase 2. There is still no quantity anywhere in the
+  system; every item shows in the catalog with zero notion of "how many".
 - **Full RBAC UI** (role builder, permission grid, warehouse grid) — Phase 3
 - **Dashboard** (KPIs, charts) — Phase 4. Deliberately not built yet: a
   dashboard designed against Phase 0's absence of real movement data gets

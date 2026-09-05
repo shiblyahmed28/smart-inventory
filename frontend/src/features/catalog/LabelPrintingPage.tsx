@@ -10,7 +10,7 @@ interface LineItem {
 }
 
 export function LabelPrintingPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const location = useLocation()
 
   const [templates, setTemplates] = useState<LabelTemplate[]>([])
@@ -67,7 +67,10 @@ export function LabelPrintingPage() {
       )
     }, 400)
     return () => clearTimeout(handle)
-  }, [templateId, lines, startOffset])
+    // i18n.language: the label text is rendered server-side from the
+    // current UI language, so a language toggle must refresh the preview
+    // even though template/lines/startOffset haven't changed.
+  }, [templateId, lines, startOffset, i18n.language])
 
   const template = templates.find((tpl) => tpl.id === templateId) ?? null
 

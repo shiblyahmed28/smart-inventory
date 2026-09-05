@@ -5,6 +5,7 @@ from pathlib import Path
 from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils import translation
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -251,9 +252,17 @@ class LabelSheetView(APIView):
         start_offset = int(request.data.get("start_offset", 0) or 0)
         show_price = _effective_show_price(template, request.user)
 
-        pdf_bytes, auto_issued = build_label_sheet_pdf(
-            template, item_copies, start_offset, user=request.user, show_price=show_price
-        )
+        # Item names are rendered server-side (WeasyPrint, not the browser),
+        # so the label sheet has no other way to know the caller's chosen
+        # UI language than an explicit param — Accept-Language doesn't
+        # reach here reliably (this is a POST from application code, not a
+        # browser-negotiated content type), and an <img> preview request
+        # can't set custom headers at all (see LabelSheetPreviewView below).
+        lang = request.data.get("lang") or translation.get_language()
+        with translation.override(lang):
+            pdf_bytes, auto_issued = build_label_sheet_pdf(
+                template, item_copies, start_offset, user=request.user, show_price=show_price
+            )
 
         response = HttpResponse(pdf_bytes, content_type="application/pdf")
         response["Content-Disposition"] = 'attachment; filename="labels.pdf"'
@@ -303,9 +312,15 @@ class LabelSheetPreviewView(APIView):
         start_offset = int(request.query_params.get("start_offset", 0) or 0)
         show_price = _effective_show_price(template, request.user)
 
-        pdf_bytes, _auto_issued = build_label_sheet_pdf(
-            template, item_copies, start_offset, user=request.user, show_price=show_price
-        )
+        # See the matching comment in LabelSheetView.post — an <img> tag
+        # can't set a custom Accept-Language header at all, so the preview
+        # would otherwise always render in the browser's default locale
+        # regardless of the language the user picked in the app.
+        lang = request.query_params.get("lang") or translation.get_language()
+        with translation.override(lang):
+            pdf_bytes, _auto_issued = build_label_sheet_pdf(
+                template, item_copies, start_offset, user=request.user, show_price=show_price
+            )
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             pdf_path = Path(tmp_dir) / "sheet.pdf"

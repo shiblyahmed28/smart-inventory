@@ -1,3 +1,4 @@
+import i18n from '../i18n'
 import { apiFetch } from './client'
 
 export type I18nText = { en: string; bn?: string; [lang: string]: string | undefined }
@@ -220,6 +221,10 @@ export interface LabelPrintRequest {
 }
 
 export async function printLabelSheet(payload: LabelPrintRequest): Promise<Blob> {
+  // Item names are rendered server-side (WeasyPrint), so the current UI
+  // language has to be sent explicitly — this is a plain fetch(), not a
+  // browser-negotiated page load, so Accept-Language isn't a reliable
+  // signal of what the user picked in the app.
   const response = await fetch('/api/catalog/labels/', {
     method: 'POST',
     credentials: 'same-origin',
@@ -227,7 +232,7 @@ export async function printLabelSheet(payload: LabelPrintRequest): Promise<Blob>
       'Content-Type': 'application/json',
       'X-CSRFToken': getCsrfCookie(),
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, lang: i18n.language }),
   })
   if (!response.ok) throw new Error(`Label print failed: ${response.status}`)
   return response.blob()
@@ -238,11 +243,16 @@ export function labelPreviewUrl(
   items: { item_id: number; copies: number }[],
   startOffset: number,
 ): string {
+  // An <img> tag can't set custom request headers at all, so `lang` has to
+  // travel as a query param — otherwise the preview always renders in
+  // whatever locale the browser itself defaults to, ignoring the in-app
+  // language toggle entirely.
   const params = new URLSearchParams({
     template_id: String(templateId),
     item_ids: items.map((i) => i.item_id).join(','),
     copies: items.map((i) => i.copies).join(','),
     start_offset: String(startOffset),
+    lang: i18n.language,
   })
   return `/api/catalog/labels/preview/?${params.toString()}`
 }
