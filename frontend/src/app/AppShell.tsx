@@ -1,8 +1,20 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { NavLink } from 'react-router-dom'
 import type { Theme } from '../api/auth'
 import { useSession } from './SessionContext'
+
+function NavLinkItem({ to, d, label }: { to: string; d: string; label: string }) {
+  return (
+    <li>
+      <NavLink to={to} className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}>
+        <NavIcon d={d} />
+        <span className="nav-text">{label}</span>
+      </NavLink>
+    </li>
+  )
+}
 
 const THEME_OPTIONS: Theme[] = ['light', 'dark', 'spectrum', 'default']
 
@@ -68,6 +80,30 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <span className="nav-text">{t('nav.stockManagement')}</span>
                 </a>
               </li>
+            </ul>
+          </div>
+
+          <div className="nav-group">
+            <span className="nav-group-label">{t('nav.catalog')}</span>
+            <ul className="nav-list">
+              <NavLinkItem
+                to="/catalog/items"
+                d="M4 5h12M4 10h12M4 15h8"
+                label={t('nav.catalogItems')}
+              />
+              <NavLinkItem
+                to="/catalog/categories"
+                d="M3.2 3.2h6v6h-6zM10.8 3.2h6v6h-6zM3.2 10.8h6v6h-6z"
+                label={t('nav.catalogCategories')}
+              />
+              <NavLinkItem to="/catalog/uoms" d="M4 15V5M4 5l3 3M4 5 1 8M14 5v10M14 15l-3-3M14 15l3-3" label={t('nav.catalogUoms')} />
+              <NavLinkItem
+                to="/catalog/custom-fields"
+                d="M4.6 10h.01M10 10h.01M15.4 10h.01"
+                label={t('nav.catalogCustomFields')}
+              />
+              <NavLinkItem to="/catalog/labels" d="M4 4h8l4 4v8H4z M12 4v4h4" label={t('nav.catalogLabels')} />
+              <NavLinkItem to="/catalog/import" d="M10 3v9M6.5 8.5 10 12l3.5-3.5M4 15h12" label={t('nav.catalogImport')} />
             </ul>
           </div>
 
