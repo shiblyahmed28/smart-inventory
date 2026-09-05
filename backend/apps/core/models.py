@@ -84,6 +84,7 @@ class GlobalPermissions(AuditLog):
             ("approve_requisition", "Can approve requisitions"),
             ("transfer_stock", "Can post stock transfers"),
             ("view_costs", "Can view unit costs and stock value"),
+            ("manage_catalog", "Can create/edit categories, units, items and identifiers"),
         ]
 
 

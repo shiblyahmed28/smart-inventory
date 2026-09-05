@@ -15,3 +15,7 @@ class RequiresPermissionForWrite(BasePermission):
 
 class RequiresManageWarehouses(RequiresPermissionForWrite):
     permission_required = "core.manage_warehouses"
+
+
+class RequiresManageCatalog(RequiresPermissionForWrite):
+    permission_required = "core.manage_catalog"
