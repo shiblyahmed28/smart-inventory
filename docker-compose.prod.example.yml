@@ -1,0 +1,51 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    command: gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 120
+    depends_on: [db, redis]
+  celery_worker:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    command: celery -A config worker -l warning
+    depends_on: [db, redis]
+  celery_beat:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    command: celery -A config beat -l warning
+    depends_on: [db, redis]
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on: [backend]
+  web:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8088}:80"
+    volumes:
+      - ./infra/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - media_data:/media:ro
+    depends_on: [backend, frontend]
+volumes:
+  postgres_data:
+  redis_data:
+  media_data:
