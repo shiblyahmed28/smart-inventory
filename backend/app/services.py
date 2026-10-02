@@ -5,6 +5,7 @@ import io
 import os
 import secrets
 from datetime import timedelta
+import itertools
 from django.contrib.auth.models import User
 from cryptography.fernet import Fernet
 from django.db import transaction
@@ -16,17 +17,13 @@ from .models import (
     InventoryTransaction, InventoryTransactionLine, InventoryMovement, InventoryBalance,
     InventoryLot, InventoryUnit, InventoryIdentifier, InventoryReservation,
     Notification, NotificationRule, NotificationRuleRole, NotificationRuleUser,
-    ItemWarehousePolicy, ReorderEvent, Party, RequisitionLine,
-    OneTimePassword, SecurityEvent, FailedLoginAttempt, GatePass
+    ItemWarehousePolicy, ReorderEvent, Party, Requisition, RequisitionLine,
+    OneTimePassword, SecurityEvent, FailedLoginAttempt, GatePass,
+    CycleCount, AIDocument,
 )
 
 
 def org_for(user):
-    profile = getattr(user, 'profile', None)
-    if profile:
-        membership = OrganizationMembership.objects.filter(user=user, status='ACTIVE').select_related('organization').first()
-        if membership:
-            return membership.organization
     membership = OrganizationMembership.objects.filter(user=user, status='ACTIVE').select_related('organization').first()
     if membership:
         return membership.organization
@@ -826,3 +823,888 @@ def reorder_recommendations(user, warehouse):
                 'is_analytical_output': True
             })
     return {'recommendations': recommendations, 'is_analytical_output': True}
+
+
+def _item_avg_daily_usage(org, warehouse, item, lookback_days=30):
+    issue_txns = InventoryTransaction.objects.filter(
+        organization=org, warehouse=warehouse, transaction_type='ISSUE',
+        created_at__gte=timezone.now() - timedelta(days=lookback_days),
+    ).order_by('-created_at')[:200]
+    total = Decimal('0')
+    days = 0
+    for tx in issue_txns:
+        if not tx.created_at:
+            continue
+        d = (timezone.now().date() - tx.created_at.date()).days
+        if d < 0 or d >= lookback_days:
+            continue
+        line = tx.lines.filter(item=item).first()
+        if line:
+            total += line.quantity
+            days = max(days, d + 1)
+    avg = float(total) / days if days > 0 else 0.0
+    return avg, float(total), days
+
+
+def predict_stockout_risk(user, warehouse, item, days_ahead=7):
+    """CPU-friendly stockout risk over the next `days_ahead` days.
+
+    Reuses the same 30-day historical consumption window as `forecast_demand`.
+    No external service required. Returns insufficient_data when there is no
+    consumption history to base a forecast on.
+    """
+    org = org_for(user)
+    if warehouse.organization_id != org.id:
+        raise PermissionError('Warehouse organization mismatch')
+    if not (is_super_admin(user) or has_permission(user, 'STOCK_VIEW', warehouse)):
+        raise PermissionError('Permission denied.')
+    from .models import InventoryBalance
+    balance = InventoryBalance.objects.filter(organization=org, warehouse=warehouse, item=item).first()
+    available = float(balance.available_quantity) if balance else 0.0
+    avg_daily, total_issued, used_days = _item_avg_daily_usage(org, warehouse, item)
+    insufficient = avg_daily <= 0 or used_days == 0
+    forecast_consumption = avg_daily * days_ahead
+    if insufficient:
+        return {
+            'item_id': str(item.id), 'sku': item.sku, 'name_en': item.name_en,
+            'available': available, 'avg_daily_usage': 0.0, 'forecast_consumption': 0.0,
+            'days_of_cover': None, 'stockout_expected': False, 'risk': 'UNKNOWN',
+            'insufficient_data': True, 'confidence': 0.0,
+            'is_analytical_output': True, 'method': 'statistical',
+        }
+    days_of_cover = available / avg_daily if avg_daily > 0 else None
+    stockout_expected = forecast_consumption > available
+    if days_of_cover is None:
+        risk = 'UNKNOWN'
+    elif days_of_cover <= days_ahead:
+        risk = 'HIGH'
+    elif days_of_cover <= days_ahead * 2:
+        risk = 'MEDIUM'
+    else:
+        risk = 'LOW'
+    return {
+        'item_id': str(item.id), 'sku': item.sku, 'name_en': item.name_en,
+        'available': available, 'avg_daily_usage': float(avg_daily),
+        'forecast_consumption': float(forecast_consumption),
+        'days_of_cover': float(days_of_cover) if days_of_cover is not None else None,
+        'stockout_expected': bool(stockout_expected), 'risk': risk,
+        'insufficient_data': False, 'confidence': round(1.0 if used_days >= 14 else 0.6, 2),
+        'is_analytical_output': True, 'method': 'statistical',
+    }
+
+
+def forecast_backtest(user, warehouse, item, days=30):
+    """Time-aware backtest: compare a trailing-period forecast against actuals.
+
+    Forecast = average daily usage from the training window (the `days`-day
+    period before the test window) multiplied by the test window length.
+    Returns MAPE/accuracy; insufficient data flagged when no history exists.
+    """
+    org = org_for(user)
+    if warehouse.organization_id != org.id:
+        raise PermissionError('Warehouse organization mismatch')
+    if not (is_super_admin(user) or has_permission(user, 'STOCK_VIEW', warehouse)):
+        raise PermissionError('Permission denied.')
+    test_start = timezone.now() - timedelta(days=days)
+    train_start = timezone.now() - timedelta(days=days * 2)
+    # Test window: last `days` days.
+    test_txns = InventoryTransaction.objects.filter(
+        organization=org, warehouse=warehouse, transaction_type='ISSUE',
+        created_at__gte=test_start,
+    )
+    actual = Decimal('0')
+    for tx in test_txns:
+        line = tx.lines.filter(item=item).first()
+        if line:
+            actual += line.quantity
+    # Train window: the `days`-day period immediately before the test window.
+    train_txns = InventoryTransaction.objects.filter(
+        organization=org, warehouse=warehouse, transaction_type='ISSUE',
+        created_at__gte=train_start, created_at__lt=test_start,
+    )
+    train_total = sum((tx.lines.filter(item=item).first().quantity or Decimal('0'))
+                      for tx in train_txns if tx.lines.filter(item=item).first()) or Decimal('0')
+    train_days = (test_start - train_start).days
+    train_avg = float(train_total) / train_days if train_days > 0 else 0.0
+    forecast = train_avg * days
+    actual_f = float(actual)
+    if train_total == 0 and actual_f == 0:
+        return {'item_id': str(item.id), 'sku': item.sku, 'name_en': item.name_en,
+                'days': days, 'training_days': 0, 'actual_demand': 0.0, 'forecast': 0.0,
+                'mape': None, 'accuracy': None, 'insufficient_data': True,
+                'is_analytical_output': True, 'method': 'statistical'}
+    if actual_f > 0:
+        mape = abs(actual_f - forecast) / actual_f * 100
+    else:
+        mape = 0.0 if forecast == 0 else 100.0
+    accuracy = max(0.0, 100.0 - mape)
+    return {'item_id': str(item.id), 'sku': item.sku, 'name_en': item.name_en,
+            'days': days, 'training_days': train_days, 'actual_demand': actual_f,
+            'forecast': float(forecast), 'mape': round(float(mape), 2),
+            'accuracy': round(float(accuracy), 2), 'insufficient_data': False,
+            'is_analytical_output': True, 'method': 'statistical'}
+
+
+def forecast_dashboard(user, warehouse, days_ahead=7):
+    """Per-item forecast + stockout risk rollup for a warehouse dashboard."""
+    org = org_for(user)
+    if warehouse.organization_id != org.id:
+        raise PermissionError('Warehouse organization mismatch')
+    if not (is_super_admin(user) or has_permission(user, 'STOCK_VIEW', warehouse)):
+        raise PermissionError('Permission denied.')
+    from .models import InventoryBalance
+    balances = InventoryBalance.objects.filter(
+        organization=org, warehouse=warehouse
+    ).select_related('item').all()[:100]
+    items = []
+    for b in balances:
+        risk = predict_stockout_risk(user, warehouse, b.item, days_ahead=days_ahead)
+        items.append({
+            'item_id': str(b.item.id), 'sku': b.item.sku, 'name_en': b.item.name_en,
+            'available': risk['available'], 'avg_daily_usage': risk['avg_daily_usage'],
+            'days_of_cover': risk['days_of_cover'], 'risk': risk['risk'],
+            'insufficient_data': risk['insufficient_data'],
+        })
+    items.sort(key=lambda r: (r['risk'] != 'HIGH', r['risk'], -(r['days_of_cover'] or 0)))
+    return {'warehouse_id': str(warehouse.id), 'days_ahead': days_ahead, 'items': items,
+            'is_analytical_output': True, 'method': 'statistical'}
+
+
+def slow_stock_scoring(user, warehouse, threshold_days=180):
+    """Slow/dead-stock scoring over the existing detection result.
+
+    Adds a normalized `score` (0..1+, higher = slower) and an actionable
+    recommendation per item. Reuses `detect_slow_stock` (no SQL/model writes).
+    """
+    base = detect_slow_stock(user, warehouse, threshold_days=threshold_days)
+    scored = []
+    for it in base.get('slow_items', []):
+        days = it.get('days_in_stock', 0)
+        score = round(days / threshold_days, 2) if threshold_days else 0.0
+        if days >= threshold_days * 2:
+            rec = "Candidate for review/write-off: no movement for an extended period."
+        elif days >= threshold_days:
+            rec = "Monitor; consider a demand-stimulation or write-down if still unsold."
+        else:
+            rec = "Normal."
+        scored.append({**it, 'score': score, 'recommendation': rec})
+    base['slow_items'] = scored
+    base['output_label'] = 'CALCULATION'
+    return base
+
+
+def reorder_plan_with_explanations(user, warehouse):
+    """Reorder recommendations enriched with per-item explanations/safety context.
+
+    Reuses `reorder_recommendations`; annotates each line with an explanation
+    referencing available vs reorder point and the recommended quantity.
+    """
+    base = reorder_recommendations(user, warehouse)
+    enriched = []
+    for r in base.get('recommendations', []):
+        avail = r.get('available', 0)
+        rop = r.get('reorder_point', 0)
+        recommended = r.get('recommended_quantity', r.get('forecast', 0))
+        if avail <= 0:
+            explanation = (f"{r.get('sku')} is out of stock (available {avail}); order {recommended} immediately.")
+        elif avail <= rop:
+            explanation = (f"{r.get('sku')} is at or below its reorder point ({rop}); available {avail}; "
+                           f"suggest ordering {recommended}.")
+        else:
+            explanation = (f"{r.get('sku')} is above reorder point ({rop}); available {avail}; no order needed.")
+        enriched.append({**r, 'explanation': explanation})
+    base['recommendations'] = enriched
+    base['output_label'] = 'CALCULATION'
+    return base
+
+
+def requisition_handoff(user, warehouse, item_id, quantity, purpose='Restock recommendation'):
+    """Return a structured handoff payload for the existing requisition workflow.
+
+    This does NOT create a requisition. The caller (UI) POSTs the payload to
+    `/requisitions/`, which enforces REQUISITION_CREATE + approval controls.
+    """
+    org = org_for(user)
+    if warehouse.organization_id != org.id:
+        raise PermissionError('Warehouse organization mismatch')
+    if not (is_super_admin(user) or has_permission(user, 'STOCK_VIEW', warehouse)):
+        raise PermissionError('Permission denied.')
+    from .models import Item
+    item = Item.objects.filter(pk=item_id, organization=org).first()
+    if not item:
+        raise PermissionError('Item not found in scope.')
+    qty = Decimal('0') if quantity in (None, '') else Decimal(str(quantity))
+    if qty <= 0:
+        raise PermissionError('Quantity must be positive.')
+    return {
+        'endpoint': '/requisitions/',
+        'method': 'POST',
+        'purpose': purpose,
+        'body': {
+            'warehouse_id': str(warehouse.id),
+            'lines': [{'item_id': str(item.id), 'quantity': float(qty)}],
+            'purpose': purpose,
+        },
+        'explanation': (f"Create a restock requisition for {item.sku}: order {float(qty)} units. "
+                        "The request will follow the normal requisition approval workflow."),
+        'is_analytical_output': False, 'method': 'handoff',
+    }
+
+
+def cycle_count_priority(user, warehouse, limit=50):
+    """Prioritize items that should be physically counted next.
+
+    Reuses the existing CycleCount records and InventoryBalance/lasts-count state.
+    Ranking factors (weighted): overdue counts, recorded-vs-physical variance,
+    high book value, and time since last count. Read-only: no model writes.
+    """
+    base_org = org_for(user)
+    if warehouse.organization_id != base_org.id:
+        raise PermissionError('Warehouse organization mismatch')
+    org = base_org
+    now = timezone.now().date()
+
+    balances = InventoryBalance.objects.filter(
+        organization=org, warehouse=warehouse, item__organization=org
+    ).select_related('item').order_by('-unit_cost')
+
+    counts = CycleCount.objects.filter(
+        organization=org, warehouse=warehouse
+    ).select_related('item').order_by('-created_at')
+    last_by_item = {}
+    for c in counts:
+        last_by_item.setdefault(c.item_id, c)
+
+    scheduled = CycleCount.objects.filter(
+        organization=org, warehouse=warehouse, status='SCHEDULED'
+    ).select_related('item').only('item', 'next_count_date', 'count_frequency_days')
+
+    candidates = []
+    for b in balances:
+        if b.quantity <= 0:
+            continue
+        item_id = b.item_id
+        value = float(b.quantity) * float(b.unit_cost)
+        priority_score = 0.0
+        reasons = []
+
+        lc = last_by_item.get(item_id)
+        days_since = (now - lc.last_count_date).days if (lc and lc.last_count_date) else 365
+        if lc and lc.variance_quantity and abs(float(lc.variance_quantity)) > 0:
+            priority_score += 3.0
+            reasons.append(f"recent count variance {lc.variance_quantity}")
+        if value >= 1000:
+            priority_score += 1.0
+            reasons.append("high value")
+        if days_since >= 90:
+            priority_score += 2.0
+            reasons.append(f"{days_since} days since last count")
+        elif days_since >= 30:
+            priority_score += 0.5
+
+        candidates.append({
+            "item_id": str(item_id), "sku": b.item.sku, "name_en": b.item.name_en,
+            "available": float(b.available_quantity), "quantity": float(b.quantity),
+            "unit_cost": float(b.unit_cost), "book_value": value,
+            "days_since_last_count": days_since, "priority_score": round(priority_score, 2),
+            "reasons": reasons or ["routine rotation"],
+        })
+
+    # Promote explicitly SCHEDULED counts (highest operational priority).
+    scheduled_ids = {c.item_id for c in scheduled}
+    for c in candidates:
+        if c["item_id"] in scheduled_ids:
+            sc = next(x for x in scheduled if x.item_id == c['item_id'])
+            if sc.next_count_date and sc.next_count_date <= now:
+                c["priority_score"] += 5.0
+                c["reasons"].append("count overdue")
+                c["reasons"].append(f"scheduled every {sc.count_frequency_days} days")
+
+    candidates.sort(key=lambda r: (r["priority_score"], r["book_value"]), reverse=True)
+    return {
+        "warehouse_id": str(warehouse.id),
+        "prioritized": candidates[:limit],
+        "total_balances": len(balances),
+        "scheduled_counts": len(list(scheduled)),
+        "output_label": "CALCULATION",
+        "is_analytical_output": True,
+    }
+
+
+def anomaly_audit_insight(user, warehouse):
+    """Anomaly + audit-variance intelligence and management insights.
+
+    Combines physical-count discrepancies (CycleCount variance) with stock-level
+    anomalies (overstock/understock) and produces concise management insights.
+    Read-only.
+    """
+    org = org_for(user)
+    if warehouse.organization_id != org.id:
+        raise PermissionError('Warehouse organization mismatch')
+
+    anomalies = detect_anomalies(user, warehouse).get('anomalies', [])
+    priority = cycle_count_priority(user, warehouse).get('prioritized', [])
+
+    overstock = [a for a in anomalies if a.get('type') == 'OVERSTOCK']
+    understock = [a for a in anomalies if a.get('type') == 'UNDERSTOCK']
+    count_discrepancies = [p for p in priority if p.get('days_since_last_count', 0) == 0 or
+                           any("variance" in r for r in p.get('reasons', []))]
+
+    insights = []
+    if overstock:
+        skus = ", ".join(a['sku'] for a in overstock[:5])
+        insights.append({"type": "OVERSTOCK", "severity": "WARNING",
+                         "message": f"{len(overstock)} item(s) above maximum stock: {skus}."})
+    if understock:
+        skus = ", ".join(a['sku'] for a in understock[:5])
+        insights.append({"type": "UNDERSTOCK", "severity": "WARNING",
+                         "message": f"{len(understock)} item(s) below reorder point."})
+    if priority:
+        top = priority[0]
+        insights.append({"type": "COUNT_PRIORITY", "severity": "INFO",
+                         "message": (f"Prioritize counting {top['sku']} ({top['name_en']}): "
+                                     f"score {top['priority_score']}, {', '.join(top['reasons'])}.")})
+    if not insights:
+        insights.append({"type": "OK", "severity": "INFO",
+                         "message": "No current anomalies or audit discrepancies for this warehouse."})
+
+    return {
+        "warehouse_id": str(warehouse.id),
+        "anomalies": anomalies,
+        "count_discrepancies": count_discrepancies[:10],
+        "insights": insights,
+        "is_analytical_output": True,
+        "output_label": "SUMMARY",
+    }
+
+
+_DOC_TYPES = ('INVOICE', 'GRN', 'PO', 'REQUISITION', 'WARRANTY')
+
+
+def _parse_document_text(content, doc_type):
+    """Deterministic CPU-first 'OCR/extraction' of a pre-parsed text blob.
+
+    In production, a CV/OCR worker (Tesseract / cloud vision) populates the
+    ``content`` text from a scanned image/PDF before this service runs. Here we
+    parse semi-structured text with regex so the pipeline is testable offline
+    and never depends on an external OCR library.
+    """
+    import re
+    extracted = {'lines': [], 'line_items': [], 'totals': {}, 'vendor': ''}
+    lines = [ln for ln in (content or '').splitlines() if ln.strip()]
+    extracted['lines'] = lines[:200]
+
+    sku_re = re.compile(r'\b([A-Z0-9]{2,}-[A-Z0-9-]{2,})\b')
+    qty_re = re.compile(r'qty\s*[:#]?\s*(\d+(?:\.\d+)?)', re.IGNORECASE)
+    amt_re = re.compile(r'(?:amount|total|subtotal|price)\s*[:#]?\s*([0-9,]+\.?\d*)', re.IGNORECASE)
+    po_re = re.compile(r'\b(PO[-#\s:]*[A-Z0-9-]+)', re.IGNORECASE)
+    grn_re = re.compile(r'\b(GRN[-#\s:]*[A-Z0-9-]+)', re.IGNORECASE)
+    vendor_re = re.compile(r'vendor\s*[:#]?\s*(.+)', re.IGNORECASE)
+
+    if doc_type == 'REQUISITION':
+        for ln in lines:
+            m = sku_re.search(ln)
+            q = qty_re.search(ln)
+            if m:
+                extracted['line_items'].append({
+                    'sku': m.group(1), 'quantity': float(q.group(1)) if q else 0.0, 'unit_price': 0.0})
+    else:
+        for ln in lines:
+            m = sku_re.search(ln)
+            q = qty_re.search(ln)
+            a = amt_re.search(ln)
+            if m and q:
+                extracted['line_items'].append({
+                    'sku': m.group(1), 'quantity': float(q.group(1)),
+                    'unit_price': float(a.group(1).replace(',', '')) if a else 0.0})
+        t = amt_re.search(content or '')
+        if t:
+            extracted['totals']['grand_total'] = float(t.group(1).replace(',', ''))
+
+    m = vendor_re.search(content or '')
+    if m:
+        extracted['vendor'] = m.group(1).strip()
+    m = po_re.search(content or '')
+    if m:
+        extracted['po_reference'] = re.sub(r'\s+', '', m.group(1)).upper()
+    m = grn_re.search(content or '')
+    if m:
+        extracted['grn_reference'] = re.sub(r'\s+', '', m.group(1)).upper()
+    return extracted
+
+
+def _confidence_for(extracted, doc_type):
+    """Heuristic confidence (0..1) based on fields recovered, no ML dependency."""
+    fields = 0
+    if extracted.get('line_items'):
+        fields += 2
+    if extracted.get('totals'):
+        fields += 1
+    if extracted.get('vendor'):
+        fields += 1
+    if extracted.get('po_reference') or extracted.get('grn_reference'):
+        fields += 1
+    if doc_type == 'REQUISITION':
+        fields += 1
+    return round(min(1.0, fields / 5.0), 2)
+
+
+def intake_document(user, warehouse, doc_type, content, reference=None, vendor_name=None):
+    """Secure, CPU-first document intake creating a structured draft (not an inventory write).
+
+    Parses the supplied pre-extracted text, scores confidence, matches a PO/GRN
+    reference to an existing transaction if one exists, and prepares a
+    human-confirmed receiving handoff. The actual receiving transaction is only
+    created through the normal `/api/stock/` workflow (STOCK_IN), never here.
+    """
+    org = org_for(user)
+    if warehouse is None or warehouse.organization_id != org.id:
+        raise PermissionError('Warehouse organization mismatch')
+    if doc_type not in _DOC_TYPES:
+        raise PermissionError('Unsupported document type.')
+    if not is_super_admin(user) and not has_permission(user, 'STOCK_IN', warehouse):
+        raise PermissionError('Permission denied.')
+
+    extracted = _parse_document_text(content, doc_type)
+    if vendor_name:
+        extracted['vendor'] = vendor_name or extracted.get('vendor', '')
+    reference = (reference or extracted.get('po_reference') or extracted.get('grn_reference') or '').strip()
+    confidence = _confidence_for(extracted, doc_type)
+
+    matched_tx = None
+    if reference:
+        matched_tx = InventoryTransaction.objects.filter(
+            organization=org, warehouse=warehouse, number=reference).first()
+
+    doc = AIDocument.objects.create(
+        organization=org, warehouse=warehouse, created_by=user, doc_type=doc_type,
+        reference=reference, vendor_name=extracted.get('vendor', ''),
+        extracted_data=extracted, confidence=confidence, status='DRAFT',
+        matched_transaction=matched_tx, raw_content=(content or '')[:10000],
+    )
+
+    receiving_handoff = {
+        'endpoint': '/api/stock/',
+        'method': 'POST',
+        'operation': 'RECEIPT',
+        'body': {
+            'warehouse_id': str(warehouse.id),
+            'lines': [{'item_id': None, 'quantity': row['quantity'], 'unit_cost': row['unit_price']}
+                      for row in extracted.get('line_items', [])],
+        },
+        'confidence': float(confidence),
+        'explanation': (f"Document draft {doc_type}#{doc.reference or doc.id}: "
+                        f"parsed {len(extracted.get('line_items', []))} line item(s), "
+                        f"confidence {float(confidence)}. Review before receiving."),
+        'document_id': str(doc.id),
+    }
+    doc.receiving_handoff = receiving_handoff
+    doc.save(update_fields=['receiving_handoff'])
+
+    audit(user, 'AI_DOCUMENT_INTAKED', 'AIDocument', doc.id, request=None,
+          after={'doc_type': doc_type, 'confidence': float(confidence), 'status': 'DRAFT'})
+    return {
+        'document_id': str(doc.id),
+        'doc_type': doc_type,
+        'confidence': float(confidence),
+        'status': 'DRAFT',
+        'reference': reference,
+        'line_items': extracted.get('line_items', []),
+        'matched_transaction': str(matched_tx.id) if matched_tx else None,
+        'receiving_handoff': receiving_handoff,
+        'is_analytical_output': False, 'method': 'handoff',
+    }
+
+
+def receiving_handoff(user, warehouse, document_id):
+    """Return the confirmed receiving handoff for a reviewed document draft.
+
+    The draft must be in REVIEWED status (human-confirmed). This does NOT post
+    a stock transaction — it hands off to `/api/stock/` (RECEIPT/STOCK_IN) so
+    the normal receiving controls apply.
+    """
+    org = org_for(user)
+    if warehouse is None or warehouse.organization_id != org.id:
+        raise PermissionError('Warehouse organization mismatch')
+    if not is_super_admin(user) and not has_permission(user, 'STOCK_IN', warehouse):
+        raise PermissionError('Permission denied.')
+    doc = AIDocument.objects.filter(pk=document_id, organization=org, warehouse=warehouse).first()
+    if not doc:
+        raise PermissionError('Document not found in scope.')
+    if doc.status != 'REVIEWED':
+        raise PermissionError('Document must be reviewed before receiving handoff.')
+    return {
+        'endpoint': '/api/stock/',
+        'method': 'POST',
+        'operation': 'RECEIPT',
+        'body': doc.receiving_handoff.get('body', {}),
+        'confidence': float(doc.confidence),
+        'explanation': doc.receiving_handoff.get('explanation', ''),
+        'document_id': str(doc.id),
+        'is_analytical_output': False, 'method': 'handoff',
+    }
+
+
+def supplier_performance(user, warehouse):
+    """Supplier delivery/lead-time/quality analytics from existing RECEIPT data.
+
+    Metrics are derived only from posted RECEIPT transactions (and optionally a
+    linked requisition's required_date and RETURN transactions for quality).
+    Where no evidence exists, indicators are reported as insufficient_data rather
+    than estimated, so no unsupported claims are made.
+    """
+    base_org = org_for(user)
+    if warehouse.organization_id != base_org.id:
+        raise PermissionError('Warehouse organization mismatch')
+    org = base_org
+
+    receipts = InventoryTransaction.objects.filter(
+        organization=org, warehouse=warehouse, transaction_type='RECEIPT',
+        party__isnull=False, status='POSTED'
+    ).select_related('party').order_by('party_id', 'posted_at')
+
+    from django.db.models import Count
+    return_counts = {
+        r['party_id']: r['count']
+        for r in InventoryTransaction.objects.filter(
+            organization=org, warehouse=warehouse, transaction_type='RETURN',
+            party__isnull=False, status='POSTED'
+        ).values('party_id').annotate(count=Count('party_id'))
+    }
+
+    suppliers = []
+    for party, group in itertools.groupby(receipts, key=lambda r: r.party_id):
+        rows = list(group)
+        party_obj = rows[0].party
+        total_qty_q = Decimal('0')
+        total_cost_q = Decimal('0')
+        for r in rows:
+            agg = r.lines.aggregate(q=Sum('quantity'), c=Sum('total_cost'))
+            total_qty_q += agg['q'] or Decimal('0')
+            total_cost_q += agg['c'] or Decimal('0')
+        total_qty = float(total_qty_q)
+        avg_cost = float(total_cost_q / total_qty_q) if total_qty_q else 0.0
+        total_value = float(total_cost_q)
+        # lead time: days between consecutive receipts
+        posted = sorted([r.posted_at for r in rows if r.posted_at])
+        lead_days = []
+        for a, b in zip(posted, posted[1:]):
+            lead_days.append((b - a).days)
+        if len(lead_days) >= 1:
+            lead = {'mean': round(sum(lead_days)/len(lead_days), 2),
+                    'median': round(sorted(lead_days)[len(lead_days)//2], 2),
+                    'min': min(lead_days), 'max': max(lead_days), 'n': len(lead_days)}
+            lead_insufficient = False
+        else:
+            lead = {'mean': None, 'median': None, 'min': None, 'max': None, 'n': len(posted)}
+            lead_insufficient = True
+        # on-time delivery: linked requisitions with a required_date
+        linked = InventoryTransaction.objects.filter(
+            pk__in=[r.id for r in rows], reference_type='REQUISITION'
+        ).exclude(reference_id='').select_related()
+        on_time_insufficient = True
+        on_time_pct = None
+        if linked:
+            on_time_insufficient = False
+            on_time = 0
+            denom = 0
+            for r in linked:
+                try:
+                    req = Requisition.objects.get(organization=org, number=r.reference_id)
+                except Requisition.DoesNotExist:
+                    continue
+                if req.required_date and r.posted_at:
+                    denom += 1
+                    if r.posted_at.date() <= req.required_date:
+                        on_time += 1
+            on_time_pct = round(100.0 * on_time / denom, 1) if denom else None
+            if denom == 0:
+                on_time_insufficient = True
+                on_time_pct = None
+        returns_count = return_counts.get(party, 0)
+        suppliers.append({
+            'supplier_id': str(party_obj.id) if party_obj else str(party),
+            'name': party_obj.name_en if party_obj else '',
+            'receipt_count': len(rows),
+            'total_quantity': float(total_qty),
+            'total_value': total_value,
+            'avg_unit_cost': avg_cost,
+            'lead_time': lead,
+            'lead_time_insufficient': lead_insufficient,
+            'on_time_delivery_pct': on_time_pct,
+            'on_time_insufficient': on_time_insufficient,
+            'quality_return_count': returns_count,
+            'quality_insufficient': returns_count == 0 and len(rows) > 0,
+        })
+
+    suppliers.sort(key=lambda s: s['receipt_count'], reverse=True)
+    # roll-up insights
+    insights = []
+    if not suppliers:
+        insights.append({'type': 'NO_DATA', 'severity': 'INFO',
+                         'message': 'No receipt transactions with supplier attribution yet for this warehouse.'})
+    else:
+        worst_ot = [s for s in suppliers if s['on_time_delivery_pct'] is not None and s['on_time_delivery_pct'] < 100]
+        if worst_ot:
+            s = worst_ot[0]
+            insights.append({'type': 'ON_TIME', 'severity': 'WARNING',
+                             'message': f"{s['name']} on-time delivery is {s['on_time_delivery_pct']}%."})
+        high_returns = [s for s in suppliers if s['quality_return_count'] > 0]
+        if high_returns:
+            s = high_returns[0]
+            insights.append({'type': 'QUALITY', 'severity': 'WARNING',
+                             'message': f"{s['name']} has {s['quality_return_count']} return(s) — verify quality."})
+        insights.append({'type': 'SUMMARY', 'severity': 'INFO',
+                         'message': f"{len(suppliers)} supplier(s) with {sum(s['receipt_count'] for s in suppliers)} receipt(s)."})
+    return {
+        'warehouse_id': str(warehouse.id),
+        'suppliers': suppliers,
+        'insights': insights,
+        'is_analytical_output': True,
+        'output_label': 'CALCULATION',
+    }
+
+
+def warehouse_redistribution(user, warehouse):
+    """Multi-warehouse redistribution recommendations (read-only, never executes).
+
+    Enumerates the user's accessible warehouses within the org, compares each
+    item's on-hand/reserved vs its reorder_point/maximum_stock policy, and ranks
+    evidence-based transfer or reorder options. Shortages = available < reorder_point;
+    excess = available > maximum_stock (or > 2x reorder_point when no maximum). Demands
+    and reservations are sourced from existing balances; lead time is not modeled (no
+    supplier lead-time field), so recommendations use policy buffers, not fabricated dates.
+    """
+    base_org = org_for(user)
+    if warehouse.organization_id != base_org.id:
+        raise PermissionError('Warehouse organization mismatch')
+    org = base_org
+    focus_id = warehouse.id
+    whs = accessible_warehouses(user)
+    wh_ids = [w.id for w in whs]
+    if focus_id not in wh_ids:
+        raise PermissionError('Warehouse not accessible to user.')
+
+    policies = ItemWarehousePolicy.objects.filter(
+        organization=org, warehouse__in=wh_ids
+    ).select_related('item').in_bulk(field_name='id')
+
+    # balances grouped by (item_id, warehouse_id)
+    balances = InventoryBalance.objects.filter(
+        organization=org, warehouse__in=wh_ids
+    ).select_related('item', 'item__item_type').order_by('item_id', 'warehouse_id')
+
+    items = {}
+    for b in balances:
+        items.setdefault(b.item_id, {'item': b.item, 'by_wh': {}})
+        items[b.item_id]['by_wh'][b.warehouse_id] = {
+            'available': float(b.available_quantity),
+            'reserved': float(b.reserved_quantity),
+            'on_hand': float(b.quantity),
+            'unit_cost': float(b.unit_cost),
+        }
+
+    transfers = []
+    shortages = []
+    excesses = []
+    for item_id, info in items.items():
+        item = info['item']
+        for wid, b in info['by_wh'].items():
+            policy = None
+            for p in [pp for pp in policies.values() if pp.item_id == item_id and pp.warehouse_id == wid]:
+                policy = p
+            rp = float(policy.reorder_point) if policy and policy.reorder_point else 0.0
+            mx = float(policy.maximum_stock) if policy and policy.maximum_stock else None
+            avail = b['available']
+            if rp > 0 and avail < rp:
+                shortages.append({'item_id': str(item_id), 'sku': item.sku, 'name_en': item.name_en,
+                                  'warehouse_id': str(wid), 'available': avail,
+                                  'shortage_qty': round(rp - avail, 3), 'reorder_point': rp,
+                                  'unit_cost': b['unit_cost']})
+            threshold = mx if mx is not None else (2 * rp)
+            if mx is not None and avail > mx:
+                excesses.append({'item_id': str(item_id), 'sku': item.sku, 'name_en': item.name_en,
+                                 'warehouse_id': str(wid), 'available': avail,
+                                 'excess_qty': round(avail - mx, 3), 'maximum_stock': mx,
+                                 'unit_cost': b['unit_cost']})
+            elif mx is None and rp > 0 and avail > threshold:
+                excesses.append({'item_id': str(item_id), 'sku': item.sku, 'name_en': item.name_en,
+                                 'warehouse_id': str(wid), 'available': avail,
+                                 'excess_qty': round(avail - rp, 3), 'maximum_stock': None,
+                                 'unit_cost': b['unit_cost']})
+
+    # Rank transfer candidates: match each shortage item to an excess source of the SAME item.
+    excess_by_item = {}
+    for e in excesses:
+        excess_by_item.setdefault(e['item_id'], []).append(e)
+    for s in shortages:
+        for e in excess_by_item.get(s['item_id'], []):
+            if e['warehouse_id'] == s['warehouse_id']:
+                continue
+            qty = min(e['excess_qty'], s['shortage_qty'])
+            if qty > 0:
+                transfers.append({
+                    'item_id': s['item_id'], 'sku': s['sku'], 'name_en': s['name_en'],
+                    'from_warehouse_id': e['warehouse_id'], 'to_warehouse_id': s['warehouse_id'],
+                    'quantity': round(qty, 3), 'unit_cost': s['unit_cost'],
+                    'value': round(qty * s['unit_cost'], 2),
+                    'evidence': f"excess {round(e['excess_qty'],3)} at WH {e['warehouse_id']} "
+                                f"vs shortage {round(s['shortage_qty'],3)} at WH {s['warehouse_id']}",
+                })
+            e['excess_qty'] -= qty
+            s['shortage_qty'] -= qty
+    transfers.sort(key=lambda t: (t['value'], t['unit_cost']), reverse=True)
+
+    insights = []
+    if transfers:
+        top = transfers[0]
+        insights.append({'type': 'TRANSFER', 'severity': 'INFO',
+                         'message': f"Consider transferring {top['quantity']} of {top['sku']} from "
+                                    f"WH {top['from_warehouse_id']} to WH {top['to_warehouse_id']} "
+                                    f"(value ~{top['value']})."})
+    if shortages:
+        insights.append({'type': 'SHORTAGE', 'severity': 'WARNING',
+                         'message': f"{len(shortages)} warehouse(s) below reorder point."})
+    if not transfers and not shortages and not excesses:
+        insights.append({'type': 'NO_ACTION', 'severity': 'INFO',
+                         'message': "No shortages or excesses detected across accessible warehouses."})
+    return {
+        'warehouse_id': str(focus_id),
+        'warehouse_ids': [str(w) for w in wh_ids],
+        'transfers': transfers,
+        'shortages': shortages,
+        'excesses': excesses,
+        'insights': insights,
+        'executed': False,
+        'is_analytical_output': True,
+        'output_label': 'CALCULATION',
+    }
+
+
+def run_scenario(user, warehouse, scenario_type, params=None):
+    """Non-destructive forward-looking scenario simulation.
+
+    Supports: demand_change (factor), safety_stock (new reorder_point), and
+    supplier_delay (with optional ``incoming`` receipts per SKU). Projects
+    on-hand over a horizon using historical average daily usage. NEVER mutates
+    live inventory; results are labeled as SIMULATION. Where a scenario cannot
+    be evaluated from existing data, insufficient_data is reported per item.
+    """
+    base_org = org_for(user)
+    if warehouse.organization_id != base_org.id:
+        raise PermissionError('Warehouse organization mismatch')
+    org = base_org
+    if scenario_type not in ('demand_change', 'safety_stock', 'supplier_delay'):
+        raise PermissionError('Unsupported scenario type.')
+    params = params or {}
+    horizon = int(params.get('horizon_days', 30))
+
+    balances = InventoryBalance.objects.filter(
+        organization=org, warehouse=warehouse, item__organization=org
+    ).select_related('item').order_by('item__sku')
+    policy_by_item = {}
+    for p in ItemWarehousePolicy.objects.filter(organization=org, warehouse=warehouse).select_related('item'):
+        policy_by_item[p.item_id] = p
+
+    # Optional incoming receipts keyed by SKU: {'SKU-001': {'qty': 10, 'eta_days': 5}}
+    incoming = {}
+    for key, val in (params.get('incoming') or {}).items():
+        incoming[str(key).upper()] = {'qty': Decimal(str(val.get('qty', 0) or 0)),
+                                      'eta_days': int(val.get('eta_days', 0))}
+    delay_days = int(params.get('delay_days', 0)) if scenario_type == 'supplier_delay' else 0
+
+    results = []
+    for b in balances:
+        item = b.item
+        if not policy_by_item.get(item.id):
+            continue
+        policy = policy_by_item[item.id]
+        available = float(b.available_quantity)
+        avg_daily, total_used, lookback_days = _item_avg_daily_usage(org, warehouse, item, 30)
+        if avg_daily <= 0:
+            avg_daily = None
+
+        demand = avg_daily
+        if scenario_type == 'demand_change' and avg_daily is not None:
+            factor = float(params.get('factor', 1.0))
+            demand = avg_daily * factor
+            # negative factor would increase stock; cap lower bound.
+            if demand < 0:
+                demand = 0.0
+
+        rp = float(policy.reorder_point) if policy.reorder_point else 0.0
+        mx = float(policy.maximum_stock) if policy.maximum_stock else None
+        if scenario_type == 'safety_stock':
+            try:
+                rp = float(params.get('reorder_point', rp))
+            except (TypeError, ValueError):
+                pass
+
+        # Incoming receipt for this SKU (delayed under supplier_delay).
+        inc_qty = Decimal('0')
+        inc_eta = None
+        inc = incoming.get(item.sku.upper())
+        if inc:
+            inc_qty = inc['qty']
+            inc_eta = inc['eta_days']
+            if scenario_type == 'supplier_delay' and delay_days:
+                inc_eta = inc_eta + delay_days
+
+        on_hand = available
+        stockout_day = None
+        low_stock_day = None
+        projected = []
+        covered_days = 0
+        for d in range(1, horizon + 1):
+            if inc_eta == d:
+                on_hand += float(inc_qty)
+            if demand is not None and demand > 0:
+                on_hand -= demand
+                if on_hand > 0:
+                    covered_days += 1
+                if on_hand <= rp and stockout_day is None:
+                    stockout_day = d
+                if on_hand <= rp / 2 and low_stock_day is None:
+                    low_stock_day = d
+            projected.append(round(on_hand, 2))
+
+        insufficient = demand is None or (demand is not None and demand == 0 and not inc_qty)
+        days_of_cover = round(available / demand, 1) if (demand is not None and demand > 0) else None
+        results.append({
+            'item_id': str(item.id), 'sku': item.sku, 'name_en': item.name_en,
+            'start_available': available, 'daily_demand': round(demand, 4) if demand is not None else None,
+            'reorder_point': rp, 'maximum_stock': mx,
+            'incoming_qty': float(inc_qty) if inc_qty else None,
+            'incoming_eta_day': inc_eta,
+            'days_of_cover_now': days_of_cover,
+            'projected_stockout_day': stockout_day,
+            'low_stock_day': low_stock_day,
+            'covered_days_in_horizon': covered_days,
+            'horizon': horizon,
+            'projected_on_hand': projected[:90],
+            'insufficient_data': insufficient,
+        })
+
+    # summary impact
+        risk = []
+        if r['insufficient_data']:
+            continue
+        if r['projected_stockout_day'] is not None:
+            risk.append((r['projected_stockout_day'], r['sku'], 'STOCKOUT'))
+        elif r['low_stock_day'] is not None:
+            risk.append((r['low_stock_day'], r['sku'], 'LOW_STOCK'))
+    sorted_risk = sorted(risk)[:5]
+    impacts = [{'sku': sku, 'day': day, 'severity': sev} for (day, sku, sev) in sorted_risk]
+
+    return {
+        'warehouse_id': str(warehouse.id),
+        'scenario_type': scenario_type,
+        'params': params,
+        'horizon': horizon,
+        'results': results,
+        'impacts': impacts,
+        'executed': False,
+        'is_simulation': True,
+        'is_analytical_output': True,
+        'output_label': 'SIMULATION',
+    }

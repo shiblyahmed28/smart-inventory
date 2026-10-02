@@ -635,7 +635,7 @@ class StockView(AuthenticatedMixin, APIView):
         ser = StockOperationSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
-        warehouse = Warehouse.objects.filter(pk=data['warehouse_id']).first()
+        warehouse = Warehouse.objects.filter(pk=data['warehouse_id'], organization=org_for(request.user)).first()
         item = Item.objects.filter(pk=data['item_id'], organization=org_for(request.user)).select_related('item_type').first()
         location = Location.objects.filter(pk=data.get('location_id')).first() if data.get('location_id') else None
         party = Party.objects.filter(pk=data.get('party_id'), organization=org_for(request.user)).first() if data.get('party_id') else None
@@ -744,38 +744,13 @@ class BarcodeImageView(APIView):
         import barcode
         from barcode.writer import ImageWriter
         from io import BytesIO
-        from reportlab.lib.pagesizes import A4
-        from reportlab.pdfgen import canvas
-        from PIL import Image
-        import tempfile
         try:
-            # Generate barcode as image
             code = barcode.get('code128', identifier, writer=ImageWriter())
             img_buf = BytesIO()
             code.write(img_buf, options={'write_text': True})
             img_buf.seek(0)
-            
-            # Save to temp file for reportlab
-            with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp:
-                tmp.write(img_buf.read())
-                tmp_path = tmp.name
-            
-            # Create PDF with barcode
-            pdf_buf = BytesIO()
-            c = canvas.Canvas(pdf_buf, pagesize=A4)
-            width, height = A4
-            c.drawImage(tmp_path, 50, height - 200, width=200, height=80)
-            c.drawString(50, height - 220, identifier)
-            c.showPage()
-            c.save()
-            pdf_buf.seek(0)
-            
-            # Clean up
-            import os
-            os.unlink(tmp_path)
-            
-            response = HttpResponse(pdf_buf.read(), content_type='application/pdf')
-            response['Content-Disposition'] = f'inline; filename="{identifier}.pdf"'
+            response = HttpResponse(img_buf.read(), content_type='image/png')
+            response['Content-Disposition'] = f'inline; filename="{identifier}.png"'
             return response
         except Exception:
             return Response({'detail': 'Barcode generation failed.'}, status=400)
@@ -786,37 +761,13 @@ class QRImageView(APIView):
     def get(self, request, identifier):
         import qrcode
         from io import BytesIO
-        from reportlab.lib.pagesizes import A4
-        from reportlab.pdfgen import canvas
-        import tempfile
         try:
-            # Generate QR code as image
             img = qrcode.make(identifier)
             img_buf = BytesIO()
             img.save(img_buf, format='PNG')
             img_buf.seek(0)
-            
-            # Save to temp file for reportlab
-            with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp:
-                tmp.write(img_buf.read())
-                tmp_path = tmp.name
-            
-            # Create PDF with QR code
-            pdf_buf = BytesIO()
-            c = canvas.Canvas(pdf_buf, pagesize=A4)
-            width, height = A4
-            c.drawImage(tmp_path, 50, height - 200, width=150, height=150)
-            c.drawString(50, height - 220, identifier)
-            c.showPage()
-            c.save()
-            pdf_buf.seek(0)
-            
-            # Clean up
-            import os
-            os.unlink(tmp_path)
-            
-            response = HttpResponse(pdf_buf.read(), content_type='application/pdf')
-            response['Content-Disposition'] = f'inline; filename="{identifier}.pdf"'
+            response = HttpResponse(img_buf.read(), content_type='image/png')
+            response['Content-Disposition'] = f'inline; filename="{identifier}.png"'
             return response
         except Exception:
             return Response({'detail': 'QR code generation failed.'}, status=400)
@@ -2295,6 +2246,8 @@ class GatePassActionView(AuthenticatedMixin, APIView):
 
 class SensitiveSettingView(AuthenticatedMixin, APIView):
     def get(self, request):
+        if not is_super_admin(request.user) and not has_permission(request.user, 'SETTINGS_VIEW'):
+            return Response({'detail': 'Permission denied.'}, status=403)
         org = org_for(request.user)
         settings_objs = SystemSetting.objects.filter(organization=org)
         result = []
@@ -2701,6 +2654,8 @@ class CycleCountActionView(AuthenticatedMixin, APIView):
 
 class SecurityEventView(AuthenticatedMixin, APIView):
     def get(self, request):
+        if not is_super_admin(request.user) and not has_permission(request.user, 'AUDIT_LOG_VIEW'):
+            return Response({'detail': 'Permission denied.'}, status=403)
         org = org_for(request.user)
         events = SecurityEvent.objects.filter(organization=org).order_by('-created_at')[:200]
         event_type = request.query_params.get('event_type')

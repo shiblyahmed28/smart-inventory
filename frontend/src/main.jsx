@@ -4,6 +4,8 @@ import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, PointElement, LineElement, Title, Tooltip, Legend, Filler } from 'chart.js';
 import { Bar, Line, Pie } from 'react-chartjs-2';
 import './styles.css';
+import AiProviderStatus from './ai/AiProviderStatus';
+import AiCopilot from './ai/AiCopilot';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, PointElement, LineElement, Title, Tooltip, Legend, Filler);
 
@@ -59,12 +61,12 @@ const navConfig = [
   ['dashboard', 'Dashboard', '▦'], ['users', 'Users', '●'], ['roles', 'Roles', '◆'], ['warehouses', 'Warehouses', '⌂'],
   ['locations', 'Locations', '⌖'],   ['masters', 'Master Data', '★'], ['items', 'Items', '□'], ['inventory', 'Inventory', '◈'], ['stock', 'Stock Levels', '📊'], ['requisitions', 'Requisitions', '≡'],
   ['transfers', 'Transfers', '⇄'], ['audits', 'Stock Audit', '✓'], ['reorder', 'Reorder', '⚠'], ['reports', 'Reports', '▤'],
-   ['hardware', 'Hardware', '⌁'], ['notifications', 'Notifications', '●'], ['barcodes', 'Barcodes', '🏷'], ['tracking', 'Barcode Tracking', '🔍'], ['dsearch', 'DSearch', '🔍'], ['settings', 'Master Settings', '⚙'], ['profile', 'Profile', '◎'], ['history', 'Login History', '◷'], ['scan', 'Scan / Barcode', '♦']
+   ['hardware', 'Hardware', '⌁'], ['notifications', 'Notifications', '●'], ['barcodes', 'Barcodes', '🏷'], ['ai', 'AI', '🧠'], ['tracking', 'Barcode Tracking', '🔍'], ['dsearch', 'DSearch', '🔍'], ['settings', 'Master Settings', '⚙'], ['profile', 'Profile', '◎'], ['history', 'Login History', '◷'], ['scan', 'Scan / Barcode', '♦']
 ];
 
 function Login({ onLogin }) {
-  const [identifier, setIdentifier] = useState('admin');
-  const [password, setPassword] = useState('Admin123!');
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const submit = async (e) => {
     e.preventDefault(); setError('');
@@ -78,7 +80,7 @@ function Login({ onLogin }) {
   return <div className="login-page">
     <div className="login-art"><div className="logo-mark">SI</div><div className="art-title">SMART INVENTORY</div><div className="art-sub">Warehouse visibility · controlled stock · audit-ready history</div></div>
     <form className="login-card" onSubmit={submit}>
-      <div><div className="eyebrow">CONTROL CENTER</div><h1>Sign in</h1><p className="muted">Use <b>admin</b> / <b>Admin123!</b> for the demo.</p></div>
+      <div><div className="eyebrow">CONTROL CENTER</div><h1>Sign in</h1><p className="muted">Enter your credentials to access the system.</p></div>
       {error && <div className="alert danger">{error}</div>}
       <label>Username or email<input autoFocus value={identifier} onChange={e => setIdentifier(e.target.value)} /></label>
       <label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} /></label>
@@ -133,6 +135,7 @@ function Page({ page, me, lang, setPage }) {
     case 'hardware': return <Hardware />;
     case 'notifications': return <Notifications />;
     case 'barcodes': return <Barcodes />;
+    case 'ai': return <AiCopilot />;
     case 'tracking': return <BarcodeTracking />;
     case 'settings': return <Settings />;
     case 'profile': return <Profile me={me} />;

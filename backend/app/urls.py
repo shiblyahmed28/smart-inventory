@@ -1,5 +1,6 @@
 from django.urls import path
 from .views import *
+from .ai.views import *
 
 urlpatterns = [
     path('health/', health),
@@ -103,4 +104,10 @@ urlpatterns = [
     path('cycle-counts/<uuid:pk>/<str:action>/', CycleCountActionView.as_view()),
     path('ai/insights/', AIInsightView.as_view()),
     path('ai/insights/<uuid:pk>/', AIInsightView.as_view()),
+    path('ai/tools/', AIToolsView.as_view()),
+    path('ai/provider/status/', AIProviderStatusView.as_view()),
+    path('ai/models/', AIModelVersionListView.as_view()),
+    path('ai/usage/', AIUsageLogView.as_view()),
+    path('ai/execute/', AIToolExecuteView.as_view()),
+    path('ai/chat/', AICopilotView.as_view()),
 ]

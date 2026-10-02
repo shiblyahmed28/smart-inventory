@@ -4,6 +4,7 @@ import io
 from celery import shared_task
 from django.db import transaction
 from django.db.models import Sum
+from django.utils import timezone
 from .models import Organization, InventoryMonthlySnapshot, InventoryMonthlySnapshotLine, InventoryBalance, ItemWarehousePolicy, ReorderEvent, Notification, NotificationRule, NotificationRuleRole, UserRoleAssignment, Role, RoleWarehouseScope
 
 @shared_task
@@ -30,7 +31,6 @@ def create_monthly_snapshots():
 
 @shared_task
 def check_reorder_notifications():
-    from django.utils import timezone
     triggered_count = 0
     for org in Organization.objects.filter(is_active=True):
         policies = ItemWarehousePolicy.objects.filter(organization=org).select_related('item','warehouse')
@@ -68,7 +68,6 @@ def check_reorder_notifications():
 @shared_task
 def process_import_job_task(import_job_id, user_id=None):
     from django.contrib.auth.models import User
-    from django.utils import timezone
     user = User.objects.get(pk=user_id) if user_id else None
     from .services import process_import_job
     return process_import_job(import_job_id, user=user)
@@ -76,7 +75,6 @@ def process_import_job_task(import_job_id, user_id=None):
 
 @shared_task
 def send_email_report(report_definition_id, recipient_email, user_id=None):
-    from django.utils import timezone
     from django.core.mail import EmailMessage
     from django.template.loader import render_to_string
     from .models import ReportDefinition, ReportExecution

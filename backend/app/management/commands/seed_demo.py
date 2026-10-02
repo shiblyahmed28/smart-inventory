@@ -17,6 +17,7 @@ PERMS = [
     ('REPORT_VIEW','Reporting','View Reports'),('REPORT_EXPORT','Reporting','Export Reports'),
     ('DASHBOARD_VIEW','Dashboard','View Dashboard'),('MANAGEMENT_DASHBOARD_VIEW','Dashboard','View Management Dashboard'),
     ('SETTINGS_VIEW','Settings','View Settings'),('SETTINGS_MANAGE','Settings','Manage Settings'),
+    ('AI_MANAGE','AI','Manage AI'),('AI_EXECUTE','AI','Execute AI Tools'),
 ]
 
 class Command(BaseCommand):
@@ -102,4 +103,12 @@ class Command(BaseCommand):
                 post_stock_transaction(user=admin,warehouse=locs[0][0],operation='RECEIPT',item=laptop,quantity=Decimal('1'),location=locs[0][1],unit_cost=Decimal('65000'),inventory_unit=unit)
             for w in warehouses:
                 ItemWarehousePolicy.objects.get_or_create(organization=org,item=pen,warehouse=w,defaults={'reorder_point':Decimal('120'),'maximum_stock':Decimal('500'),'reorder_quantity':Decimal('200')})
+
+        # AI foundation defaults: offline mock provider off by default (admin toggle to enable).
+        PermissionDef.objects.get_or_create(code='AI_MANAGE', defaults={'module':'AI','action':'manage','name_en':'Manage AI','name_bn':'AI পরিচালনা','is_system':True})
+        PermissionDef.objects.get_or_create(code='AI_EXECUTE', defaults={'module':'AI','action':'execute','name_en':'Execute AI Tools','name_bn':'AI টুল কার্যান্বয়ন','is_system':True})
+        AIModelVersion.objects.get_or_create(provider='mock', model='mock-simple', version='v1',
+                                             defaults={'description':'Deterministic offline mock provider','is_active':True,'is_offline_capable':True,'is_default':True})
+        SystemSetting.objects.update_or_create(organization=org, key='ai.enabled', warehouse=None,
+                                               defaults={'value_json': True, 'is_sensitive': False, 'scope_type': 'ORGANIZATION'})
         self.stdout.write(self.style.SUCCESS('Demo data ready. admin/Admin123! and incharge|approver|worker|manager with Demo123!'))

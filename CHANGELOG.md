@@ -4,6 +4,109 @@
 - Established phased architecture and Codex operating instructions.
 - Added reusable Platform Core and Inventory Domain design.
 
+## AI Layer (additive program, `odc/ai/`)
+
+### AI-0: Discovery / Baseline — PASS
+Read all `odc/ai/` documents and the verified inventory core. Produced the AI
+discovery deliverable (`odc/ai/04-phases/00-ai-0-deliverable.md`): integration map,
+data-readiness report, reusable-service map, AI security/threat checklist (mapped
+to code), provider options, scope assumptions, and file-level implementation plan.
+No user-facing AI built (hard boundary). Inventory regression remains green.
+
+### AI-1: AI Foundation — PASS
+Built the isolated, additive AI module boundary:
+- `backend/app/ai/` package: `providers.py` (AIProvider abstraction + deterministic `MockAIProvider` + lazy `OpenAIProvider` adapter and `get_ai_provider()` factory), `registry.py` (typed, allow-listed `AIToolRegistry` with input-schema validation, per-tool `required_permission`, scope behavior, bounded results; unknown tools rejected), `core.py` (`AIAccessController` enforcing auth → org → warehouse → permission, `AIOrchestrator` with provider timeout/error isolation + deterministic fallback, feature-flag helpers, server-side secret reader, `AIUsageLog` usage/audit recording), `views.py` + `urls.py` endpoints: `GET /api/ai/tools/`, `GET /api/ai/provider/status/`, `GET /api/ai/models/`, `GET /api/ai/usage/`, `POST /api/ai/execute/` (org-scoped warehouse resolution; cross-org → 404; unknown tool → 400; permission denial → 403; disabled AI → 503).
+- New models `AIModelVersion`, `AIUsageLog` + migration `app/migrations/0013_ai_foundation.py`; registered in admin; seeded default mock model + `ai.enabled` flag + `AI_MANAGE`/`AI_EXECUTE` permission defs in `seed_demo`.
+- Feature flag `ai.enabled` reuses `SystemSetting`/`SensitiveSettingView` (secrets masked; `ai.provider_api_key` stored `is_sensitive=True`, decrypted server-side only via `encrypt_secret`/`decrypt_secret`).
+- Toggled tools delegate to existing org/warehouse-scoped services (`forecast_demand`, `get_authorized_inventory_data`, etc.) — no business-logic duplication, no direct DB/SQL/ORM writes from the AI layer.
+- Frontend `src/ai/AiProviderStatus.jsx` admin status card + test, wired into `main.jsx` (nav `AI` + page).
+- Tests: 17 backend AI-1 tests (provider/mock, registry allow-list, cross-org 404, per-tool permission 403, disabled→503, usage log + audit log, provider-failure isolation/fallback, secret masking, unauthenticated→403) + 4 frontend tests.
+- Full backend suite: 302/302 pass; frontend `vitest run`: 7/7 pass; `vite build` OK.
+
+### AI-2: AI Inventory Copilot — DONE
+Built the conversational inventory assistant on the AI-1 secure boundary (no core inventory rebuilt).
+
+**Backend & API**
+- `AICopilotView` + route `POST /api/ai/chat/`. Accepts `{messages, warehouse_id?, args?}`, resolves the warehouse org-scoped (cross-org → 404), enforces organization + warehouse scope + `STOCK_VIEW` (cross-warehouse → 403), and returns a labeled reply.
+- New typed read tools registered in `build_registry` with provenance `source_label`: `get_item_movements` (FACT), `get_stock_valuation` (CALCULATION), `get_reorder_status` (CALCULATION, reusing `reorder_recommendations`). Existing tools (`get_accessible_warehouses`, `get_current_stock`, `get_item_info`, `get_demand_forecast`) are reused unchanged.
+- `AIOrchestrator.copilot()` + deterministic CPU-first intent router (`_route_intent`): keyword-based NL→tool resolution (no external LLM required; works offline). Routes to an allow-listed tool, runs it through the authz-aware `execute_tool`, and composes a reply with `label` (FACT/CALCULATION/SUMMARY/FORECAST), `tool_calls`, `scope` (org + warehouse), and `citations`. Unmatched/unknown → clarifying SUMMARY; never hallucinates inventory facts.
+- AI remains read-only: `copilot_chat` and tool execution reuse existing org/warehouse-scoped services; no direct DB/SQL/ORM writes from the AI layer. `openai` is not a dependency; the mock provider is the default.
+- Audit/observability: `AI_COPILOT_REQUEST` audit log + `ai_usage` log (feature `copilot_chat`), reusing `AIUsageLog`.
+
+**Frontend**
+- `frontend/src/ai/AiCopilot.jsx` — self-contained Copilot chat UI (CSRF-aware `apiFetch`), warehouse selector, message bubbles with FACT/CALCULATION/SUMMARY/FORECAST label badges, evidence scopes, tool-call rendering, and loading/error/empty states. English + Bangla strings via existing `lang` preference.
+- Wired into `main.jsx` (the `AI` nav now renders the Copilot).
+
+**Tests**
+- 21 backend AI-2 tests: happy paths (stock/valuation/reorder/movements/warehouses), auth (unauthenticated → 403/401), disabled flag → 503, cross-warehouse denial → 403, cross-org → 404, admin cross-warehouse allowed, ITEM_VIEW denial → 403, invalid input → 400, read-only invariant, usage + audit log, and new read-tool coverage via `/api/ai/execute/` (allow-list, scope, unknown-tool rejection).
+- 5 frontend tests: empty state + suggestions, send disabled without warehouse, labeled reply rendering (FACT/CALCULATION), error state.
+- Regression: full backend suite 323/323 pass; frontend `vitest run` 12/12 pass; `makemigrations --check` clean (no schema changes).
+
+**Docs**
+- `docs/ai-copilot.md`: administrator/user guide (enable AI, permissions, supported questions, labels, scope).
+
+### AI-3: Natural-Language Search / Reports — DONE
+- New registry tools: `search_items` (wraps `natural_language_search` — parsed filters, no raw SQL), `get_report_plan` (structured handoff payload for `POST /reports/inventory/`, CSV/XLSX/PDF — never executes the report, so controls are enforced by the report endpoint), `get_inventory_summary` (wraps `generate_inventory_summary`).
+- Router keywords: `search`/`find`/`look for`, `report`/`export`/`download`/`csv`/`pdf`, `summary`/`overview`/`health`.
+- Frontend Copilot renders search/summary/report-plan replies with label badges.
+- 12 backend AI-3 tests (search happy/insufficient, report plan admin/denied/cross-org, summary, read-only, prompt-injection-no-tool, execute coverage, catalog) + 1 frontend test.
+
+### AI-4: Forecasting / Stockout Prediction — DONE
+- New CPU-friendly services (`app/services.py`): `predict_stockout_risk` (days-of-cover + HIGH/MEDIUM/LOW/UNKNOWN risk over the next N days), `forecast_backtest` (time-aware train/test split → MAPE + accuracy), `forecast_dashboard` (per-item rollup). All reuse the existing 30-day ISSUE consumption window; `insufficient_data` state when no history.
+- New registry tools (`source_label=CALCULATION`): `predict_stockout`, `backtest_forecast`, `forecast_dashboard`; router keywords `stockout`/`run out`/`backtest`/`accuracy`/`dashboard`.
+- Frontend Copilot renders the dashboard reply (tool result + CALCULATION label).
+- 15 backend AI-4 tests + 1 frontend test. AI suite remains green.
+
+### AI-5: Reorder / Slow-moving Intelligence — DONE
+- New services (`app/services.py`): `predict_stockout_risk`, `forecast_backtest` (train/test MAPE), `forecast_dashboard`, plus `slow_stock_scoring` and `reorder_plan_with_explanations` wrappers; `_item_avg_daily_usage` shared helper. CPU-first, no external calls; `insufficient_data` states.
+- New registry tools (`source_label=CALCULATION`/`SUMMARY`): `get_slow_stock`, `get_reorder_plan`, `create_requisition_handoff` (permission `REQUISITION_CREATE`).
+- Router keywords: `slow`/`dead stock`, `reorder plan`/`what should i order`/`replenish`, `restock`/`requisition`/`order more`. Fixed a substring-collision where "slow stock" matched the "low stock" reorder keyword (slow-stock branch now precedes low-stock).
+- **Security fix (AI-1 latent bug):** `AIOrchestrator.execute_tool` used a local `from .exceptions import UnknownToolError/AIAccessDenied` inside conditional branches, which shadowed the module-level imports and caused `UnboundLocalError` when those exceptions surfaced from the handler `try/except`. Removed the redundant local imports.
+- Tests: 15 backend AI-5 tests (slow stock, reorder plan with explanations, restock handoff admin/denied/needs-item/cross-warehouse/read-only-no-requisition, execute coverage, catalog) + 1 frontend test.
+- Fixed `name 'Item' is not defined` in `requisition_handoff` (missing model import).
+
+### AI-6: Anomaly / Audit Intelligence — DONE
+- New services (`app/services.py`): `cycle_count_priority(user, warehouse)` (ranks items to count next by over/understock anomalies, count variance, book value, and overdue scheduled CycleCount records) and `anomaly_audit_insight(user, warehouse)` (neutral management insights combining `detect_anomalies` + count discrepancies). Reuses the existing `detect_anomalies`, `CycleCount`, `InventoryBalance`, `ItemWarehousePolicy` — read-only, no model writes.
+- New registry tools (`source_label=CALCULATION`/`SUMMARY`): `get_anomalies`, `get_cycle_count_priority`, `get_anomaly_audit_insight` (all `STOCK_VIEW`, warehouse-scoped).
+- Router keywords: `anomal`/`unusual`/`spike`/`overstock`/`understock`/`discrepanc`/`mismatch`; `count`+`cycle`/`priority`/`should i count`; `audit variance`/`management insight`/`audit`.
+- Tests: 70 backend AI-6 tests (anomaly scan, overstock detection via policy, cycle-count priority, audit insight, cross-warehouse 403, cross-org 404, read-only, audit/usage trail, execute coverage, prompt-injection no-write, unusual-spike routing, catalog) + 1 frontend test.
+- Docs: `docs/ai-copilot.md` capabilities table + example questions.
+
+### AI-7: AI Hardening — DONE
+- Rate limiting: per-organization sliding-window limiter (`ai.rate_limit_per_minute` system setting, default 60/min) keyed by org+user+feature; over-limit → `429` with `Retry-After: 60`; applied on `/api/ai/chat/`.
+- Security response headers on all AI endpoints: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, restrictive `Content-Security-Policy` (`frame-ancestors 'none'`).
+- Args-payload size cap (`MAX_ARGS_BYTES = 4096`) → `400` on oversized payloads.
+- `MAX_TOOL_CALLS_PER_TURN` cap documented; tool allow-list and read-only invariants preserved; usage logs store only tool names/labels/latency (no prompts/quantities).
+- Tests: 79 backend AI-7 tests (security headers, rate-limit burst/429, configurable window, payload-size limit, execute headers, data minimization, prompt-injection no-write, provider-timeout isolation, AI-6 tools still cataloged) + 1 frontend rate-limit test.
+- Docs: `docs/ai-copilot.md` hardening section.
+
+### AI-8: Document AI / OCR — DONE
+- New model `AIDocument` (`doc_type`/INVOICE/GRN/PO/REQUISITION/WARRANTY, `status` DRAFT/REVIEWED/MATCHED, `confidence`, `extracted_data`, `matched_transaction`, `receiving_handoff`, `raw_content`) + migration `0014_ai_document_intake.py` (read-only draft creation; no inventory transaction writes).
+- New CPU-first services (`app/services.py`): `intake_document` (regex extraction of line items/vendor/PO/GRN reference, heuristic confidence, PO/GRN→`InventoryTransaction` matching, receiving handoff to `/api/stock/`), `receiving_handoff` (hands off a REVIEWED draft to the normal receiving workflow). No OCR library dependency; designed for a future CV worker to populate `content`.
+- New registry tools (`source_label=SUMMARY`, permission `STOCK_IN`, warehouse-scoped): `intake_document`, `review_receiving_draft`. Tool handlers validate `doc_type`/`content`/`document_id` and translate scope errors → 403.
+- Router keywords: `invoice`/`receipt`/`grn`/`po`/`document intake`/`ocr`/`match po`; `review`/`receiving draft`/`confirm receipt`.
+- Tests: 91 backend AI-8 tests (chat intake, no-content/content-validation, STOCK_IN boundary with a restricted viewer, admin draft-not-receipt invariant, PO reference matching, invalid doc_type, cross-warehouse 403, cross-org 404, audit trail `AI_DOCUMENT_INTAKED`, reviewed-status gate, handoff, execute catalog) + 1 frontend test.
+- Docs: `docs/ai-copilot.md` capabilities table + example questions.
+
+### AI-10: Multi-Warehouse Optimization & Redistribution — DONE
+- New service `warehouse_redistribution(user, warehouse)` (`app/services.py`): enumerates the user's accessible warehouses, compares on-hand/reserved vs `ItemWarehousePolicy` reorder_point/maximum_stock, ranks cross-warehouse transfer candidates by value, and reports shortages/excesses with evidence. Demand is sourced from existing balances/reservations; lead time is not modeled (no supplier lead-time field) — recommendations use policy buffers, never fabricated delivery dates. **Read-only: never executes a transfer.**
+- New registry tool `get_redistribution_plan` (`source_label=CALCULATION`, permission `STOCK_VIEW`, scope `organization`) + router keywords `redistribute`/`transfer between`/`multi-warehouse`/`excess`/`shortage`/`lead time`.
+- Tests: 109 backend AI-10 tests (cross-warehouse transfer ranking, no-auto-execute invariant, staff sees only owned warehouse, no-action when balanced, cross-warehouse 403, cross-org 404, read-only, execute coverage, tool catalog) + 1 frontend test.
+- Docs: `docs/ai-copilot.md`.
+
+### AI-9: Supplier Intelligence — DONE
+- New service `supplier_performance(user, warehouse)` (`app/services.py`): on-time delivery (vs linked `Requisition.required_date`), lead-time distribution (days between consecutive receipts), total/value/avg-unit-cost rollup, and quality signals (RETURN transactions per supplier). All metrics from existing RECEIPT/RETURN data; `insufficient_data` reported when evidence is absent — no unsourced claims.
+- New registry tool `get_supplier_performance` (`source_label=CALCULATION`, permission `STOCK_VIEW`, warehouse-scoped) + router keywords `supplier`/`lead time`/`on-time`/`delivery`.
+- Tests: 100 backend AI-9 tests (chat+catalog, lead-time distribution, on-time delivery, insufficient/no-data, cross-warehouse 403, cross-org 404, read-only, execute coverage, restricted viewer denied) + 1 frontend test.
+- Docs: `docs/ai-copilot.md` capabilities table.
+
+## QA Verification — Security & Reliability Fixes
+## QA Verification — Security & Reliability Fixes
+- **REG-016 (Phase 1D): Barcode/QR image endpoints returned PDF.** `BarcodeImageView` (`GET /api/barcode/<id>/`) and `QRImageView` (`GET /api/qr/<id>/`) generated images but wrapped them in a PDF (`application/pdf`), causing `test_code128_barcode_image` and `test_qr_code_image` to fail (expected `image/png`). Rewrote both views to return the PNG image directly with `content_type='image/png'`.
+- **SEC-009 (Phase 1C): StockView POST not organization-scoped.** `StockView.post` fetched the target `Warehouse` by `pk` only (no `organization` filter), diverging from the org-scoping pattern used by every other view and reaching the service layer before cross-org rejection. Added `organization=org_for(request.user)` to the warehouse lookup so foreign-organization warehouses are rejected at the view level (404) before any transaction logic.
+- Added regression tests: PNG signature verification for barcode/QR images, a no-PDF-content-type assertion, a happy-path own-warehouse stock POST, and a cross-org API-level stock POST blocking test.
+- Full backend test suite: 285/285 pass (was 280/282; the 2 Phase 1D barcode failures are now fixed).
+
 ## Phase 0 — Engineering Foundation (PASSED)
 - Committed initial migration `0001_initial.py` to `backend/app/migrations/`.
 - Removed runtime `makemigrations` from `backend/entrypoint.sh` (migrations now committed).

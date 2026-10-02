@@ -1216,6 +1216,29 @@ class AIInsight(TimeStamped):
         indexes = [models.Index(fields=['organization', 'insight_type', '-created_at'])]
 
 
+class AIDocument(TimeStamped):
+    DOC_TYPE_CHOICES = [(x, x) for x in ['INVOICE', 'GRN', 'PO', 'REQUISITION', 'WARRANTY']]
+    STATUS_CHOICES = [(x, x) for x in ['DRAFT', 'REVIEWED', 'MATCHED']]
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name="ai_documents")
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, null=True, blank=True,
+                                  related_name="ai_documents")
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="ai_documents")
+    doc_type = models.CharField(max_length=20, choices=DOC_TYPE_CHOICES)
+    reference = models.CharField(max_length=120, blank=True)
+    vendor_name = models.CharField(max_length=250, blank=True)
+    extracted_data = models.JSONField(default=dict, blank=True)
+    confidence = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='DRAFT')
+    matched_transaction = models.ForeignKey('InventoryTransaction', on_delete=models.SET_NULL,
+                                            null=True, blank=True, related_name="ai_documents")
+    receiving_handoff = models.JSONField(default=dict, blank=True)
+    raw_content = models.TextField(blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['organization', 'warehouse', 'doc_type', '-created_at'])]
+
+
 class BarcodeGenerationRecord(TimeStamped):
     FORMAT_CHOICES = [("barcode", "Barcode (CODE128)"), ("qr", "QR Code")]
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name="barcode_generation_records")
@@ -1228,6 +1251,46 @@ class BarcodeGenerationRecord(TimeStamped):
     format_type = models.CharField(max_length=20, choices=FORMAT_CHOICES)
     identifier_type = models.CharField(max_length=20)
     identifier_values = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['organization', '-created_at'])]
+
+
+class AIModelVersion(TimeStamped):
+    PROVIDER_CHOICES = [("mock", "Mock (offline)"), ("openai", "OpenAI")]
+    provider = models.CharField(max_length=30, choices=PROVIDER_CHOICES, default="mock")
+    model = models.CharField(max_length=100, default="mock-simple")
+    version = models.CharField(max_length=50, blank=True)
+    description = models.TextField(blank=True)
+    is_active = models.BooleanField(default=False)
+    is_offline_capable = models.BooleanField(default=True)
+    is_default = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["provider", "model", "version"], name="uniq_ai_model_version")]
+
+    def __str__(self):
+        return f"{self.provider}:{self.model}@{self.version or 'default'}"
+
+
+class AIUsageLog(TimeStamped):
+    STATUS_CHOICES = [("OK", "OK"), ("ERROR", "Error"), ("TIMEOUT", "Timeout"),
+                      ("DEGRADED", "Degraded"), ("DISABLED", "Disabled")]
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, null=True, blank=True,
+                                     related_name="ai_usage_logs")
+    user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+                             related_name="ai_usage_logs")
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, null=True, blank=True,
+                                  related_name="ai_usage_logs")
+    feature = models.CharField(max_length=60, blank=True)
+    provider = models.CharField(max_length=30, blank=True)
+    model = models.CharField(max_length=100, blank=True)
+    tool_names = models.JSONField(default=list, blank=True)
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default="OK")
+    error_category = models.CharField(max_length=60, blank=True)
+    latency_ms = models.PositiveIntegerField(default=0)
+    request_id = models.CharField(max_length=120, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
 
     class Meta:
         indexes = [models.Index(fields=['organization', '-created_at'])]

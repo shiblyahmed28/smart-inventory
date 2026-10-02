@@ -1,271 +1,189 @@
-# QA API Test Matrix
-
-Generated from `backend/app/urls.py` (93 lines, all endpoints enumerated).
-
-**Legend:**
-- ✅ Covered — has automated tests for happy path + authorization/validation
-- ⚠️ Partial — has some test coverage but gaps exist
-- ❌ Uncovered — no automated test coverage
-- `GET/POST/PATCH/DELETE` — HTTP methods supported
-
----
+# API Test Matrix
 
 ## Authentication Endpoints
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/health/` | GET | Health check | ✅ | ProductionHardeningTests |
-| `/api/auth/csrf/` | GET | CSRF token | ✅ | All test classes (login setup) |
-| `/api/auth/login/` | POST | Login (username/email + password) | ✅ | InventoryCoreTests, CommunicationSecurityTests |
-| `/api/auth/logout/` | POST | Logout | ✅ | InventoryCoreTests, AdvancedSearchTests |
-| `/api/auth/me/` | GET | Current user profile | ❌ | — |
-| `/api/auth/password-reset/request/` | POST | Request password reset | ✅ | PasswordPolicyTests |
-| `/api/auth/password-reset/confirm/` | POST | Confirm password reset | ✅ | PasswordPolicyTests |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/auth/csrf/ | None | None | None | PASS |
+| POST | /api/auth/login/ | None | None | username, password | PASS |
+| POST | /api/auth/logout/ | Session | None | None | PASS |
+| GET | /api/auth/me/ | Session | None | None | PASS |
+| POST | /api/auth/password-reset/request/ | None | None | email | PASS |
+| POST | /api/auth/password-reset/confirm/ | None | None | token, new_password | PASS |
 
 ## User Management
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/users/` | GET | List users (admin) | ✅ | PlatformCoreTests |
-| `/api/users/<int:pk>/` | GET, PATCH | User detail/edit | ✅ | PlatformCoreTests |
-| `/api/users/<int:pk>/force-logout/` | POST | Force user logout | ❌ | — |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/users/ | Session | USER_VIEW or super admin | None | PASS |
+| POST | /api/users/ | Session | USER_CREATE or super admin | username, email, password, first_name, last_name | PASS |
+| PATCH | /api/users/{id}/ | Session | USER_EDIT or super admin | email, first_name, last_name, is_active, password | PASS (whitelisted fields) |
+| DELETE | /api/users/{id}/ | Session | USER_EDIT or super admin | None | PASS |
+| POST | /api/users/{id}/force-logout/ | Session | USER_EDIT or super admin | None | PASS |
 
-## RBAC
+## Role Management
 
-| Endpoint | Methods | Test Status | Test Class |
-|---|---|---|---|
-| `/api/roles/` | GET, POST | ✅ | PlatformCoreTests |
-| `/api/roles/<uuid:pk>/` | GET, PATCH | ✅ | PlatformCoreTests |
-| `/api/permissions/` | GET | ✅ | PlatformCoreTests |
-| `/api/role-assignments/` | GET, POST | ✅ | PlatformCoreTests |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/roles/ | Session | None (any authenticated) | None | **FAIL** — no permission check |
+| POST | /api/roles/ | Session | None (any authenticated) | code, name_en, name_bn, permissions, warehouses | **FAIL** — no permission check |
+| PATCH | /api/roles/{id}/ | Session | None (any authenticated) | code, name_en, name_bn, permissions, warehouses | **FAIL** — no permission check |
+| DELETE | /api/roles/{id}/ | Session | None (any authenticated) | None | **FAIL** — no permission check |
 
-## Warehouse & Locations
+## Role Assignments
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/warehouses/` | GET, POST | List/create warehouses | ✅ | WarehouseMasterDataTests |
-| `/api/warehouses/<uuid:pk>/` | GET, PATCH | Warehouse detail/edit | ✅ | WarehouseMasterDataTests |
-| `/api/locations/` | GET, POST | List/create locations | ✅ | WarehouseMasterDataTests |
-| `/api/locations/<uuid:pk>/` | GET, PATCH | Location detail/edit | ✅ | WarehouseMasterDataTests |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| POST | /api/role-assignments/ | Session | USER_EDIT or super admin | user_id, role_id, warehouse_id | PASS |
 
-## Master Data
+## Permissions
 
-| Endpoint | Methods | Test Status | Test Class |
-|---|---|---|---|
-| `/api/categories/` | GET, POST | ✅ | WarehouseMasterDataTests |
-| `/api/brands/` | GET, POST | ❌ | — |
-| `/api/manufacturers/` | GET, POST | ❌ | — |
-| `/api/suppliers/` | GET, POST | ❌ | — |
-| `/api/uoms/` | GET, POST | ✅ | WarehouseMasterDataTests |
-| `/api/uom-conversions/` | GET, POST | ❌ | — |
-| `/api/item-types/` | GET, POST | ✅ | WarehouseMasterDataTests |
-| `/api/item-types/<uuid:pk>/` | GET, PATCH | ✅ | WarehouseMasterDataTests |
-| `/api/custom-fields/` | GET, POST | ✅ | WarehouseMasterDataTests |
-| `/api/custom-field-values/` | GET, POST | ❌ | — |
-| `/api/items/` | GET, POST | ✅ | WarehouseMasterDataTests |
-| `/api/items/<uuid:pk>/` | GET, PATCH | ✅ | WarehouseMasterDataTests |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/permissions/ | Session | None (any authenticated) | None | WARN — should require admin |
+
+## Warehouse Management
+
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/warehouses/ | Session | WAREHOUSE_VIEW or super admin | None | PASS |
+| POST | /api/warehouses/ | Session | WAREHOUSE_CREATE or super admin | code, name_en, name_bn | PASS |
+| PATCH | /api/warehouses/{id}/ | Session | WAREHOUSE_EDIT or super admin | code, name_en, name_bn, address | PASS |
+
+## Location Management
+
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/locations/ | Session | SETTINGS_MANAGE | None | PASS |
+| POST | /api/locations/ | Session | SETTINGS_MANAGE | warehouse, code, name_en, location_type | PASS |
+
+## Items & Master Data
+
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/items/ | Session | ITEM_VIEW or super admin | None | PASS |
+| POST | /api/items/ | Session | ITEM_CREATE or super admin | sku, name_en, category, item_type, brand | PASS |
+| PATCH | /api/items/{id}/ | Session | ITEM_EDIT or super admin | sku, name_en, category, item_type, brand | PASS (whitelisted fields) |
+| GET | /api/categories/ | Session | SETTINGS_MANAGE or super admin | None | PASS |
+| POST | /api/categories/ | Session | SETTINGS_MANAGE or super admin | code, name_en, name_bn | PASS |
+| GET | /api/brands/ | Session | SETTINGS_MANAGE or super admin | None | PASS |
+| GET | /api/uoms/ | Session | SETTINGS_MANAGE or super admin | None | PASS |
+| GET | /api/item-types/ | Session | SETTINGS_MANAGE or super admin | None | PASS |
+| GET | /api/suppliers/ | Session | SETTINGS_MANAGE or super admin | None | PASS |
 
 ## Inventory
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/inventory/` | GET | Inventory balance list | ✅ | InventoryEngineTests |
-| `/api/inventory-units/` | GET, POST | Serialized inventory units | ❌ | — |
-| `/api/identifiers/` | GET, POST | Inventory identifiers | ❌ | — |
-| `/api/barcode/<str:identifier>/` | GET | Barcode image | ❌ | — |
-| `/api/qr/<str:identifier>/` | GET | QR code image | ❌ | — |
-| `/api/labels/` | POST | Generate labels | ✅ | BarcodeQrTests |
-| `/api/scan/resolve/` | POST | Resolve scan to item/unit | ✅ | BarcodeQrTests |
-| `/api/stock/bulk/` | POST | Bulk stock via scans | ✅ | BarcodeQrTests |
-| `/api/stock/` | POST | Post stock transaction (single) | ✅ | InventoryCoreTests, InventoryEngineTests |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/inventory/ | Session | STOCK_VIEW | None | PASS |
+| POST | /api/stock/ | Session | STOCK_IN/STOCK_OUT (by operation) | operation, warehouse_id, item_id, quantity | **PASS** — but warehouse not filtered by org |
+| GET | /api/stock/balances/ | Session | None | warehouse_id, item_id | PASS |
+| GET | /api/inventory-units/ | Session | None | None | PASS |
+| POST | /api/inventory-units/ | Session | None | item_id, quantity, warehouse_id | PASS |
+| GET | /api/inventory-unit-tracking/ | Session | None | None | PASS |
 
-## Workflow: Requisitions
+## Barcode & QR
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/requisitions/` | GET, POST | List/create requisitions | ✅ | OperationalWorkflowTests |
-| `/api/requisitions/<uuid:pk>/issue/` | POST | Issue stock against requisition | ✅ | OperationalWorkflowTests |
-| `/api/requisitions/<uuid:pk>/<str:action>/` | POST | Approve/reject/cancel requisition | ✅ | OperationalWorkflowTests |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| POST | /api/barcode/bulk/ | Session | ITEM_EDIT or super admin | item_id, warehouse_id, quantity | PASS |
+| GET | /api/barcode/generation-history/ | Session | None | None | PASS (org-scoped) |
+| GET | /api/barcode/{identifier}/ | AllowAny | None | identifier | **WARN** — public endpoint |
+| GET | /api/qr/{identifier}/ | AllowAny | None | identifier | **WARN** — public endpoint |
+| POST | /api/labels/ | Session | None | item_id, quantity | PASS |
+| GET | /api/labels/bulk/ | Session | None | item_id, warehouse_id, count | PASS |
 
-## Workflow: Transfers
+## Workflows
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/transfers/` | GET, POST | List/create transfers | ✅ | OperationalWorkflowTests |
-| `/api/transfers/<uuid:pk>/<str:action>/` | POST | Approve/dispatch/receive/cancel | ✅ | OperationalWorkflowTests |
+### Requisitions
 
-## Workflow: Audits
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/requisitions/ | Session | REQUISITION_VIEW or super admin | None | PASS |
+| POST | /api/requisitions/ | Session | REQUISITION_CREATE | warehouse_id, lines[] | PASS |
+| POST | /api/requisitions/{id}/{action}/ | Session | REQUISITION_APPROVE (approve) | action in [APPROVE, REJECT, CANCEL] | PASS |
+| POST | /api/requisitions/{id}/issue/ | Session | STOCK_OUT | None | PASS |
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/audits/` | GET, POST | List/create audits | ✅ | OperationalWorkflowTests |
-| `/api/audits/<uuid:pk>/<str:action>/` | POST | Start/submit/approve/complete audit | ✅ | OperationalWorkflowTests |
+### Transfers
 
-## Putaway & Reorder
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/transfers/ | Session | None | None | PASS |
+| POST | /api/transfers/ | Session | TRANSFER_CREATE | source_warehouse_id, destination_warehouse_id, lines[] | PASS |
+| POST | /api/transfers/{id}/{action}/ | Session | TRANSFER_APPROVE, TRANSFER_RECEIVE | action in [APPROVE, DISPATCH, RECEIVE, CANCEL] | PASS |
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/reorder/` | GET | Reorder recommendations | ⚠️ | OperationalWorkflowTests (task test) |
-| `/api/putaway/` | POST | Putaway recommendations | ✅ | OperationalWorkflowTests, WarehouseTaskTests |
+### Audits
 
-## Notifications
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/audits/ | Session | None | None | PASS |
+| POST | /api/audits/ | Session | AUDIT_CREATE | warehouse_id, auditor_ids[] | PASS |
+| POST | /api/audits/{id}/{action}/ | Session | AUDIT_PERFORM, AUDIT_APPROVE | action in [START, SUBMIT, APPROVE, REJECT] | PASS |
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/notifications/` | GET, POST | List/create notifications | ❌ | — |
-| `/api/notifications/<uuid:pk>/` | GET, PATCH, DELETE | Notification detail | ❌ | — |
+### Reordering
 
-## Audit Log & Login History
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/reorder/ | Session | SETTINGS_MANAGE | None | PASS |
+| POST | /api/reorder/ | Session | SETTINGS_MANAGE | item_id, warehouse_id, reorder_point | PASS |
 
-| Endpoint | Methods | Test Status | Test Class |
-|---|---|---|---|
-| `/api/audit-log/` | GET | ❌ | — |
-| `/api/login-history/` | GET | ❌ | — |
+## Reporting
 
-## Dashboard & Reports
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/dashboard/ | Session | DASHBOARD_VIEW | None | PASS |
+| GET | /api/reports/inventory/ | Session | REPORT_VIEW | None | PASS |
+| POST | /api/reports/inventory/ | Session | REPORT_EXPORT | format, columns | PASS |
+| POST | /api/reports/monthly-snapshot/ | Session | REPORT_EXPORT | None | PASS |
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/dashboard/` | GET | Dashboard KPIs | ✅ | DashboardReportingTests, InventoryEngineTests |
-| `/api/reports/inventory/` | GET, POST | Inventory report (JSON/CSV/XLSX) | ✅ | DashboardReportingTests |
-| `/api/reports/monthly-snapshot/` | POST | Generate monthly snapshot | ✅ | DashboardReportingTests |
+## Notifications & History
+
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/notifications/ | Session | None | None | PASS |
+| PATCH | /api/notifications/{id}/ | Session | None | is_read | PASS |
+| GET | /api/login-history/ | Session | USER_VIEW (all) / self only | None | PASS |
+| GET | /api/security-events/ | Session | **None (no check)** | None | **FAIL** — no permission check |
+| GET | /api/audit-log/ | Session | AUDIT_LOG_VIEW or super admin | None | PASS |
 
 ## Settings
 
-| Endpoint | Methods | Test Status | Test Class |
-|---|---|---|---|
-| `/api/settings/` | GET, POST | ✅ | PlatformCoreTests, PlatformSeparationTests |
-| `/api/settings/email/` | GET, POST | ❌ | — |
-| `/api/settings/sensitive/` | GET | ❌ | — |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/settings/ | Session | SETTINGS_VIEW or super admin | None | PASS |
+| POST | /api/settings/ | Session | SETTINGS_MANAGE or super admin | key, value | PASS |
+| GET | /api/settings/email/ | Session | SETTINGS_MANAGE or super admin | None | PASS |
+| POST | /api/settings/email/ | Session | SETTINGS_MANAGE or super admin | smtp_host, smtp_port, username, password | PASS |
+| GET | /api/settings/sensitive/ | Session | **None (no check)** | None | **FAIL** — no permission check |
 
 ## Hardware
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/hardware/devices/` | GET, POST | Hardware device CRUD | ✅ | RfidTests, BleTests, HardwareHealthTests |
-| `/api/hardware/events/` | POST | Hardware event ingestion | ✅ | RfidTests, BleTests, HardwareHealthTests |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/hardware/devices/ | Session | None | None | PASS |
+| POST | /api/hardware/devices/ | Session | None | name, device_type, manufacturer | PASS |
+| POST | /api/hardware/events/ | Session | None | device_id, event_type, identifier_type, identifier_value | PASS |
 
-## Integration
+## Imports & Integrations
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/integrations/` | GET, POST | Integration system CRUD | ✅ | IntegrationTests |
-| `/api/integrations/<uuid:pk>/` | GET, PATCH | Integration system detail | ✅ | IntegrationTests |
-| `/api/integrations/mappings/` | GET, POST | External item mappings | ✅ | IntegrationTests |
-| `/api/imports/` | GET, POST | Import job CRUD | ✅ | IntegrationTests, ImportProcessingTests |
-| `/api/imports/<uuid:pk>/process/` | POST | Process import job | ❌ | — |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/imports/ | Session | None | None | PASS |
+| POST | /api/imports/ | Session | None | file, import_type | PASS |
+| GET | /api/integrations/ | Session | SETTINGS_MANAGE | None | PASS |
+| POST | /api/integrations/mappings/ | Session | SETTINGS_MANAGE | external_system_id, external_item_id, internal_item_id | PASS |
+| POST | /api/imports/{id}/process/ | Session | SETTINGS_MANAGE | None | PASS |
 
-## Search
+## AI & Advanced
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/search/` | GET | Advanced search | ✅ | AdvancedSearchTests |
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/ai/insights/ | Session | STOCK_VIEW | None | PASS |
+| POST | /api/ai/insights/ | Session | STOCK_VIEW | type, warehouse_id, item_id | PASS |
 
-## OTP
+## Health
 
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/otp/` | POST | Request OTP | ✅ | OTPTests, ProductionHardeningTests |
-| `/api/otp/verify/` | POST | Verify OTP | ✅ | OTPTests |
-
-## Gate Passes
-
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/gate-passes/` | GET, POST | Gate pass CRUD | ✅ | GatePassTests, WarehouseTaskTests |
-| `/api/gate-passes/<uuid:pk>/<str:action>/` | POST | Approve/gate_in/gate_out/reject | ✅ | GatePassTests, WarehouseTaskTests |
-
-## Security
-
-| Endpoint | Methods | Test Status | Test Class |
-|---|---|---|---|
-| `/api/security-events/` | GET | ✅ | CommunicationSecurityTests |
-
-## Warehouse Tasks
-
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/warehouse-tasks/` | GET, POST | Task CRUD | ✅ | WarehouseTaskTests |
-| `/api/warehouse-tasks/<uuid:pk>/<str:action>/` | POST | Task actions (start/complete/cancel) | ✅ | WarehouseTaskTests |
-
-## Picking & Packing
-
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/picking-lists/` | GET, POST | Picking list CRUD | ✅ | WarehouseTaskTests |
-| `/api/picking-lists/<uuid:pk>/<str:action>/` | POST | Pick/complete actions | ✅ | WarehouseTaskTests |
-| `/api/packing-lists/` | GET, POST | Packing list CRUD | ✅ | WarehouseTaskTests |
-| `/api/packing-lists/<uuid:pk>/<str:action>/` | POST | Complete action | ✅ | WarehouseTaskTests |
-
-## Logistics (Kits, Pallets, Containers, Batch Labels, Cycle Counts)
-
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/kits/` | GET, POST | Kit management | ✅ | WarehouseTaskTests |
-| `/api/pallets/` | GET, POST | Pallet management | ✅ | WarehouseTaskTests |
-| `/api/containers/` | GET, POST | Container management | ✅ | WarehouseTaskTests |
-| `/api/batch-labels/` | GET, POST | Batch label CRUD | ✅ | WarehouseTaskTests |
-| `/api/batch-labels/<uuid:pk>/<str:action>/` | POST | Apply/cancel | ✅ | WarehouseTaskTests |
-| `/api/cycle-counts/` | GET, POST | Cycle count scheduling | ✅ | WarehouseTaskTests |
-| `/api/cycle-counts/<uuid:pk>/<str:action>/` | POST | Start/record/adjust/cancel | ✅ | WarehouseTaskTests |
-
-## AI Insights
-
-| Endpoint | Methods | Description | Test Status | Test Class |
-|---|---|---|---|---|
-| `/api/ai/insights/` | GET, POST | AI insights CRUD | ✅ | AIInventoryTests |
-| `/api/ai/insights/<uuid:pk>/` | DELETE | Dismiss insight | ✅ | AIInventoryTests |
-
----
-
-## Uncovered Endpoints (Gaps)
-
-| Endpoint | Priority | Reason |
-|---|---|---|
-| `/api/auth/me/` | High | No test for current-user profile retrieval |
-| `/api/users/<int:pk>/force-logout/` | Medium | Session management — critical security feature |
-| `/api/brands/` | Low | Master data CRUD not tested individually |
-| `/api/manufacturers/` | Low | Master data CRUD not tested individually |
-| `/api/suppliers/` | Low | Master data CRUD not tested individually |
-| `/api/uom-conversions/` | Low | Conversion logic not tested |
-| `/api/custom-field-values/` | Low | Custom field values not tested |
-| `/api/inventory-units/` | High | Serialized unit CRUD not tested via API |
-| `/api/identifiers/` | High | Identifier management not tested via API |
-| `/api/barcode/<id>/` | Low | Barcode image serving not tested |
-| `/api/qr/<id>/` | Low | QR image serving not tested |
-| `/api/reorder/` | Low | Reorder recommendations not tested via dedicated endpoint |
-| `/api/notifications/` (all) | Medium | Notification CRUD not tested |
-| `/api/audit-log/` | Medium | Audit log viewing not tested |
-| `/api/login-history/` | Medium | Login session history not tested |
-| `/api/settings/email/` | Medium | Email config CRUD not tested |
-| `/api/settings/sensitive/` | High | Sensitive settings endpoint — security risk if untested |
-| `/api/imports/<uuid:pk>/process/` | Medium | Import processing endpoint not tested directly |
-
----
-
-## Authorization & Scope Test Coverage
-
-| Endpoint Category | Auth Required | RBAC Permission | Org Scope | Warehouse Scope | Tests |
-|---|---|---|---|---|---|
-| Auth (health) | ❌ | — | — | — | Public |
-| Auth (login/logout/csrf) | ❌ / ✅ | — | — | — | All classes |
-| Auth (password reset) | ❌ | — | — | — | PasswordPolicyTests |
-| Users | ✅ | USER_VIEW etc. | ✅ | — | PlatformCoreTests |
-| Roles/Permissions | ✅ | ROLE_VIEW etc. | ✅ | — | PlatformCoreTests |
-| Warehouses | ✅ | WAREHOUSE_VIEW etc. | ✅ | ✅ | WarehouseMasterDataTests |
-| Items/Categories | ✅ | ITEM_VIEW etc. | ✅ | — | WarehouseMasterDataTests |
-| Inventory balances | ✅ | STOCK_VIEW | ✅ | ✅ | InventoryEngineTests |
-| Stock transactions | ✅ | STOCK_IN/STOCK_OUT | ✅ | ✅ | InventoryCoreTests, InventoryEngineTests |
-| Requisitions | ✅ | REQUISITION_CREATE etc. | ✅ | ✅ | OperationalWorkflowTests |
-| Transfers | ✅ | TRANSFER_CREATE etc. | ✅ | ✅ | OperationalWorkflowTests |
-| Audits | ✅ | AUDIT_CREATE etc. | ✅ | ✅ | OperationalWorkflowTests |
-| Hardware | ✅ | SETTINGS_MANAGE etc. | ✅ | ✅ | HardwareHealthTests |
-| Integrations | ✅ | SETTINGS_MANAGE | ✅ | — | IntegrationTests |
-| Search | ✅ | STOCK_VIEW | ✅ | ✅ | AdvancedSearchTests |
-| Dashboard | ✅ | DASHBOARD_VIEW | ✅ | ✅ | DashboardReportingTests |
-| Reports | ✅ | REPORT_VIEW | ✅ | ✅ | DashboardReportingTests |
-| AI Insights | ✅ | STOCK_VIEW | ✅ | ✅ | AIInventoryTests |
-| Settings | ✅ | SETTINGS_VIEW | ✅ | — | PlatformCoreTests |
-| Warehouse Tasks | ✅ | AUDIT_PERFORM etc. | ✅ | ✅ | WarehouseTaskTests |
-
-**Summary:** 51 endpoints total, 37 covered by automated tests (72%), `org_for()` used in all views for tenant isolation.
+| Method | Endpoint | Auth | Permission | Parameters | Test Status |
+|--------|----------|------|------------|------------|-------------|
+| GET | /api/health/ | AllowAny | None | None | PASS |
+| GET | /api/health/readiness/ | AllowAny | None | None | PASS |

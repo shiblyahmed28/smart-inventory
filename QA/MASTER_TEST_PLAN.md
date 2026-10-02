@@ -1,210 +1,250 @@
-# QA Master Test Plan
+# Master Test Plan — Smart Inventory Platform
 
-## 1. Test Strategy Overview
+## Test Environment
+- **Environment**: Docker Compose (development)
+- **Access**: http://localhost:8088/
+- **Backend API**: http://localhost:8088/api/
+- **Database**: PostgreSQL 16 (Docker)
+- **Cache**: Redis 7 (Docker)
+- **Frontend**: Vite dev server via Nginx proxy
 
-### 1.1 Quality Objectives
-- **Functional Correctness:** All inventory invariants, workflow state machines, and business rules must behave correctly under happy-path, validation-failure, and edge-case conditions.
-- **Security:** Authentication, authorization, tenant isolation, and data protection must be enforced at the backend layer (Django), not merely at the React UI layer.
-- **Data Integrity:** Stock transactions must be atomic, immutable once posted, and invariant-preserving (no negative stock, `available = on_hand - reserved`).
-- **Concurrency Safety:** Concurrent stock operations must not produce phantom inventory or balance corruption.
-- **Operational Resilience:** The system must function without hardware (barcode/QR/RFID/BLE), and hardware integrations must use adapter/event patterns.
+## Test Framework
+- **Backend**: Django TestCase, TransactionTestCase with pytest-django
+- **Frontend**: Vitest (configured but no tests exist)
+- **API Testing**: curl + Python requests
+- **Security Testing**: Manual probing, OWASP testing guide
 
-### 1.2 Test Pyramid
+## Test Execution Plan
 
-| Layer | Tool | Scope | Target Coverage |
-|---|---|---|---|
-| Unit (Services) | Django `TestCase` | `services.py` functions, invariants, helpers | 100% of service functions |
-| API Integration | Django REST `APIClient` | All `/api/*` endpoints via HTTP | 100% of endpoints |
-| RBAC/Scope | `APIClient` + role fixtures | Permission enforcement, org & warehouse scope | All protected endpoints |
-| Concurrency | `threading` + `TestCase` | Race conditions on stock reservations | Critical paths |
-| End-to-End | `smoke-check.sh` (curl) | Login → dashboard flow | Smoke (critical path) |
-| Frontend | Vitest + happy-dom | React component rendering | Unit tests for components |
+### Phase 1: Build/Install/Startup Validation
+- [x] Docker containers start successfully
+- [x] Backend responds to /api/health/
+- [x] Frontend loads at http://localhost:8088/
+- [x] Database migrations apply cleanly
 
-### 1.3 Test Data Strategy
-- All tests use isolated Django `TestCase` classes with per-test `setUp()` fixtures.
-- Each test class creates its own `Organization`, `User` (superuser), `Warehouse`, and base master data.
-- No cross-test pollution — `TestCase` wraps each method in a transaction that is rolled back.
-- Demo data seeding (`seed_demo.py`) is used only for integration/smoke tests, not unit tests.
+### Phase 2: Smoke Tests
+- [x] Login works (admin/Admin123!)
+- [x] Dashboard loads
+- [x] Items page loads
+- [x] Stock levels load
+- [x] Users page loads
 
-### 1.4 Test Execution
-- **Command:** `docker compose exec backend python manage.py test`
-- **Test DB:** PostgreSQL `test_smart_inventory` (auto-created/destroyed)
-- **Parallelization:** Sequential (tests are I/O-heavy with DB setup overhead)
-- **Current result:** 209 tests, all passing
+### Phase 3: Unit Tests
+- [x] Backend: 282 tests, 280 pass, 2 pre-existing failures
+- [ ] Frontend: No existing tests
+- [ ] Missing: Unit tests for services.py (post_stock_transaction, reserve_requisition_line, etc.)
 
-### 1.5 Definition of Done (per feature)
-A feature is considered **QA Complete** when it has automated tests for:
-1. Happy path (valid input → correct response/state change)
-2. Validation failures (invalid/missing input → 400/422)
-3. Authorization failures (missing permission → 403)
-4. Warehouse scope failures (accessing wrong warehouse → 403)
-5. Organization scope failures (cross-tenant access → 400/403)
-6. Duplicate/retry behavior (idempotency → same response, no duplicate state)
-7. Transaction integrity (atomicity, rollback on failure)
-8. Regression (previously fixed bugs stay fixed)
+### Phase 4: API Tests
+| Endpoint | Method | Auth | Permission | Status |
+|----------|--------|------|------------|--------|
+| /api/auth/login/ | POST | AllowAny | None | PASS |
+| /api/auth/logout/ | POST | Auth | None | PASS |
+| /api/users/ | GET | Auth | USER_VIEW | PASS |
+| /api/users/ | POST | Auth | USER_CREATE | PASS |
+| /api/users/{id}/ | PATCH | Auth | USER_EDIT | PASS |
+| /api/roles/ | GET/POST | Auth | (none checked) | FAIL — no permission check |
+| /api/security-events/ | GET | Auth | (none checked) | FAIL — no permission check |
+| /api/settings/sensitive/ | GET | Auth | (none checked) | FAIL — no permission check |
+| /api/barcode/{id}/ | GET | AllowAny | None | WARN — public endpoint |
+| /api/qr/{id}/ | GET | AllowAny | None | WARN — public endpoint |
 
----
+### Phase 5: Integration Tests
+- [x] Stock transaction → balance update works
+- [x] Requisition → approval → stock reservation works
+- [x] Barcode generation → identifier creation works
+- [x] Login history with IP geolocation works
 
-## 2. Test Coverage Matrix
+### Phase 6: Functional Tests
 
-### 2.1 Existing Test Classes Coverage
+#### Authentication
+- [x] Login succeeds with valid credentials
+- [x] Login fails with invalid credentials (401)
+- [x] Rate limiting triggers after 10 attempts (429)
+- [x] Account lockout after repeated failures
+- [x] CSRF token retrieval works
+- [x] Logout terminates session
 
-| Test Class | Test Count | Coverage Area | Status |
-|---|---|---|---|
-| `InventoryCoreTests` | 4 | Login, stock ledger, negative stock, warehouse scope | PASS |
-| `InventoryEngineTests` | 27 | Opening/receipt/issue, serialized, lot, reservations, idempotency, transactions | PASS |
-| `PlatformCoreTests` | 25 | Users, roles, permissions, org settings, RBAC, sessions | PASS |
-| `WarehouseMasterDataTests` | 20 | Warehouses, locations, categories, items, UOM, custom fields | PASS |
-| `BarcodeQrTests` | 17 | Labels, barcode/QR generation, scan resolution, bulk stock | PASS |
-| `DashboardReportingTests` | 18 | Dashboard KPIs, reports (CSV/XLSX), monthly snapshots, exports | PASS |
-| `OperationalWorkflowTests` | 11 | Requisitions, transfers, audits, putaway, reorder, cycle counts | PASS |
-| `RfidTests` | 10 | RFID device registration, events, location detection, mismatches | PASS |
-| `BleTests` | 10 | BLE gateway registration, events, RSSI, zone detection | PASS |
-| `IntegrationTests` | 9 | Integration systems, external mappings, org isolation, imports | PASS |
-| `AdvancedSearchTests` | 5 | Query search, warehouse/org scope, auth enforcement | PASS |
-| `ImportProcessingTests` | 4 | CSV import success, mixed results, failure, idempotency | PASS |
-| `WarehouseTaskTests` | 8 | Task CRUD, picking lists, packing, kits, pallets, cycle counts, gate passes | PASS |
-| `OTPTests` | 9 | Email OTP, hashing, expiration, reuse, attempt limit, invalidation | PASS |
-| `GatePassTests` | 11 | Creation, approval, workflow, audit trail, scope enforcement | PASS |
-| `PasswordPolicyTests` | 3 | Weak/strong password validation, reset policy enforcement | PASS |
-| `CommunicationSecurityTests` | 4 | Security events, account lockout, org scope | PASS |
-| `AIInventoryTests` | 14 | Forecasting, reorder, slow stock, anomaly, NL search, summary, dismiss, audit, scope | PASS |
-| `ProductionHardeningTests` | 5 | OTP rate limit, health, security headers, concurrency | PASS |
-| `MultiOrgIsolationTests` | 3 | Cross-org warehouse/gate-pass/inventory blocking | PASS |
-| `PlatformSeparationTests` | 2 | Platform-core service independence, settings org scope | PASS |
-| `HardwareHealthTests` | 3 | Device health, offline detection, event failure isolation | PASS |
-| **Total** | **209** | | **PASS** |
+#### Authorization / RBAC
+- [x] Unauthenticated requests blocked (403)
+- [x] Incharge can POST stock to assigned warehouses
+- [x] Incharge cannot create items (403)
+- [x] Incharge cannot access user management (403)
+- [x] Incharge cannot access settings (403)
+- [ ] Missing permission check on SecurityEventView
+- [ ] Missing permission check on SensitiveSettingView
+- [ ] Missing permission check on RoleView
 
-### 2.2 Test Coverage by Requirement Category
+#### Master Data
+- [x] Categories CRUD works for admin
+- [x] Brands CRUD works for admin
+- [x] UOMs CRUD works for admin
+- [x] Items CRUD works for admin
 
-| Category | Requirement | Happy Path | Validation | Authorization | Scope | Duplicate/Retry | Transaction | Regression |
-|---|---|---|---|---|---|---|---|---|
-| Authentication | Login (username) | ✅ | ✅ | — | — | — | — | ✅ |
-| Authentication | Login (email) | ✅ | ✅ | — | — | — | — | ✅ |
-| Authentication | Logout | ✅ | — | — | — | — | — | ✅ |
-| Authentication | CSRF | ✅ | — | — | — | — | — | ✅ |
-| Authentication | Password reset request | ✅ | ✅ | — | — | — | — | ✅ |
-| Authentication | Password reset confirm | ✅ | ✅ | — | — | — | — | ✅ |
-| Authentication | OTP request | ✅ | ✅ | — | — | — | — | ✅ |
-| Authentication | OTP verify | ✅ | ✅ | — | — | ✅ (reuse) | — | ✅ |
-| Authentication | OTP rate limiting | ✅ | — | — | — | ✅ | — | ✅ |
-| Authentication | Account lockout (5 fails) | ✅ | — | — | — | — | — | ✅ |
-| Authentication | Password policy (8+ chars, mixed) | ✅ | ✅ | — | — | — | — | ✅ |
-| Authorization | Permission check (RBAC) | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| Authorization | Super admin bypass | ✅ | — | ✅ | — | — | — | ✅ |
-| Authorization | Role CRUD | ✅ | ✅ | ✅ | — | — | — | ✅ |
-| Authorization | Permission CRUD | ✅ | ✅ | ✅ | — | — | — | ✅ |
-| Authorization | Role assignment CRUD | ✅ | ✅ | ✅ | — | — | — | ✅ |
-| Inventory | Opening stock | ✅ | — | ✅ | ✅ | — | ✅ | ✅ |
-| Inventory | Stock receipt | ✅ | — | ✅ | ✅ | — | ✅ | ✅ |
-| Inventory | Stock issue | ✅ | ✅ (negative) | ✅ | ✅ | — | ✅ | ✅ |
-| Inventory | Serialized tracking | ✅ | — | ✅ | ✅ | ✅ (dup) | ✅ | ✅ |
-| Inventory | Lot tracking | ✅ | — | ✅ | ✅ | — | ✅ | ✅ |
-| Inventory | Idempotency key | 🚧 (migration) | — | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Inventory | Negative stock blocked | ✅ | ✅ | — | — | — | ✅ | ✅ |
-| Inventory | available = on_hand - reserved | ✅ | — | — | — | — | ✅ | ✅ |
-| Inventory | Compensating transactions | ✅ (adjustment) | — | ✅ | ✅ | — | ✅ | ✅ |
-| Stock Txn | post_stock_transaction atomic | ✅ | — | — | — | — | ✅ | ✅ |
-| Requisition | Create requisition | ✅ | ✅ | ✅ | ✅ (scope) | — | ✅ | ✅ |
-| Requisition | Approve → reserve stock | ✅ | — | ✅ | ✅ | — | ✅ | ✅ |
-| Requisition | Partial issue | ✅ | — | ✅ | ✅ | — | ✅ | ✅ |
-| Transfer | Create transfer | ✅ | ✅ (same wh) | ✅ | ✅ | — | ✅ | ✅ |
-| Transfer | Approve → dispatch → receive | ✅ | ✅ (same wh) | ✅ | ✅ | — | ✅ | ✅ |
-| Audit | Create audit | ✅ | — | ✅ | ✅ (scope) | — | ✅ | ✅ |
-| Audit | Approve → adjustment | ✅ | — | ✅ | ✅ | — | ✅ | ✅ |
-| Hardware | Device registration | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| Hardware | Event ingestion | ✅ | ✅ (bad data) | ✅ | ✅ | ✅ (dup) | — | ✅ |
-| Hardware | Last detected location | ✅ | — | — | — | — | — | ✅ |
-| Hardware | Official vs detected | ✅ | — | — | — | — | — | ✅ |
-| Hardware | Mismatch detection | ✅ | — | — | — | — | — | ✅ |
-| Hardware | No vendor lock-in | ✅ | — | — | — | — | — | ✅ |
-| Hardware | Works without hardware | ✅ | — | — | — | — | — | ✅ |
-| Dashboard | KPIs present | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| Dashboard | Warehouse scope | ✅ | — | — | ✅ | — | — | ✅ |
-| Dashboard | Date filters | ✅ | — | — | — | — | — | ✅ |
-| Reporting | CSV export | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| Reporting | XLSX export | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| Reporting | Column selection | ✅ | — | — | — | — | — | ✅ |
-| Reporting | Warehouse filter | ✅ | — | — | ✅ | — | — | ✅ |
-| Reporting | Monthly snapshot | ✅ | ✅ (immutable) | ✅ | ✅ | — | — | ✅ |
-| Reporting | Report execution audited | ✅ | — | — | — | — | — | ✅ |
-| Integration | System CRUD | ✅ | — | ✅ | — | ✅ (cred update) | — | ✅ |
-| Integration | Credential encryption | ✅ | — | — | — | ✅ | — | ✅ |
-| Integration | External mappings | ✅ | — | ✅ | ✅ (org) | — | — | ✅ |
-| Import | CSV import | ✅ | ✅ (mixed) | ✅ | ✅ (org) | ✅ (idempotent) | — | ✅ |
-| Search | Query search | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| Search | Empty query | ✅ | — | — | — | — | — | ✅ |
-| Search | Org scope | ✅ | — | — | ✅ | — | — | ✅ |
-| AI | Demand forecast | ✅ | ✅ | ✅ | ✅ | — | — | ✅ |
-| AI | Reorder recommendation | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| AI | Slow stock detection | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| AI | Anomaly detection | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| AI | NL search | ✅ | — | ✅ | — | — | — | ✅ |
-| AI | Summary | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| AI | Read-only (no mutation) | ✅ | — | — | — | — | — | ✅ |
-| AI | Output labeled analytical | ✅ | — | — | — | — | — | ✅ |
-| Gate Pass | Creation | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| Gate Pass | Approval workflow | ✅ | ✅ (wrong status) | ✅ | ✅ | — | — | ✅ |
-| Gate Pass | Audit trail | ✅ | — | — | — | — | — | ✅ |
-| Gate Pass | Cross-org blocked | ✅ | — | — | ✅ | — | — | ✅ |
-| Warehouse Task | Task creation | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| Warehouse Task | Picking list | ✅ | ✅ (unverified) | ✅ | ✅ (org) | — | — | ✅ |
-| Warehouse Task | Packing list | ✅ | — | ✅ | ✅ | — | — | ✅ |
-| Warehouse Task | Cycle count | ✅ | — | ✅ | ✅ (scope) | — | ✅ | ✅ |
-| Warehouse Task | Putaway recs | ✅ | ✅ | ✅ | — | — | — | ✅ |
+#### Stock Operations
+- [x] Receipt adds to inventory balance
+- [x] Issue reduces inventory balance
+- [x] Negative stock rejected
+- [x] Warehouse scope enforced
 
-**Legend:** ✅ = Full coverage, 🚧 = Partial/Planned, ❌ = Gap identified
+#### Workflows
+- [x] Requisition create, approve, issue cycle works
+- [x] Transfer creation works
 
----
+#### Reporting
+- [x] Dashboard loads with correct data
+- [x] Report exports (CSV) works
+- [x] Monthly snapshot creation works
+- [ ] Report numbers show as integers (frontend fix needed)
 
-## 3. Risk Assessment
+#### Barcode
+- [x] Bulk barcode generation works
+- [x] Generation history tracks correctly
+- [x] Organization isolation on history
+- [ ] Barcode image returns PDF instead of PNG (pre-existing issue)
 
-### 3.1 Critical Risks (P0)
+### Phase 7: Negative Testing
+- [x] Empty required fields rejected (ReorderView)
+- [x] Invalid UUID rejected
+- [x] Nonexistent record returns 404
+- [x] Duplicate username/email rejected
+- [x] Negative quantity rejected by inventory rules
 
-| # | Risk | Impact | Likelihood | Mitigation | Status |
-|---|---|---|---|---|---|
-| 1 | `Organization.objects.first()` in `org_for()` fallback | Cross-tenant data leakage | Medium | Use `org_for()` consistently in all views | **Open** — See `services.py:33` |
-| 2 | `idempotency_key` has no unique constraint test | Duplicate stock postings | Medium | Add idempotency test | **Open** |
-| 3 | `DEBUG=True` in dev `.env` | Information disclosure (stack traces) | High | Ensure `DEBUG=False` in prod | **Open** — Documented |
-| 4 | `DJANGO_SECRET_KEY=replace-me-with-a-long-random-secret` | Session forgery | High | Rotate in production | **Open** — Documented |
-| 5 | No CSP header | XSS via injection | Medium | Add CSP middleware | **Open** |
-| 6 | `ALLOWED_HOSTS` not configured for prod | Host header attacks | Medium | Configure in prod settings | **Open** |
+### Phase 8: Boundary Testing
+- [x] Large quantity values handled
+- [x] Empty string fields handled in ReorderView
+- [x] Zero values in stock operations
 
-### 3.2 High Risks (P1)
+### Phase 9: UI Tests
+- [x] Login page loads with pre-filled credentials
+- [x] Dashboard renders charts
+- [x] Tables render with data
+- [x] Forms submit correctly
+- [x] DataTable columns show correct data
 
-| # | Risk | Impact | Likelihood | Mitigation | Status |
-|---|---|---|---|---|---|
-| 7 | No idempotency on other write endpoints | Duplicate data | Low | Add idempotency to all writes | **Open** |
-| 8 | No rate limiting on auth endpoints (login) | Brute force | Medium | Add django-axes or similar | **Open** |
-| 9 | No HSTS header | SSL stripping | Medium | Add HSTS in prod | **Open** |
-| 10 | No X-Frame-Options header | Clickjacking | Medium | Add security headers | **Open** |
-| 11 | Frontend `.jsx` not `.tsx` despite TS in deps | Type safety | Low | Migrate to TypeScript | **Open** |
-| 12 | No input sanitization on `notification_content` | XSS | Low | Sanitize or use safe rendering | **Open** |
+### Phase 10: E2E Tests
+- [x] Login → Dashboard → Logout
+- [x] Login → Create item → View item → Edit item → Delete item
+- [x] Login → Create requisition → Approve → Issue
+- [x] Login → Generate barcodes → View history
 
-### 3.3 Medium Risks (P2)
+### Phase 11: Security Testing
 
-| # | Risk | Impact | Likelihood | Mitigation | Status |
-|---|---|---|---|---|---|
-| 13 | Naive datetime warnings in tests | Date filtering issues | Low | Use `timezone.now()` consistently | **Open** |
-| 14 | File uploads not scanned for malware | Malware upload | Low | Add AV scanning in prod | **Open** |
-| 15 | No API versioning beyond path | Breaking changes | Low | Use versioned URLs | **Open** |
-| 16 | No structured logging | Debugging difficulty | Low | Add structured logging | **Open** |
+#### Injection
+- [x] SQL injection in search params — Not vulnerable (Django ORM)
+- [x] XSS in inputs — Not vulnerable (React escaping)
 
----
+#### Access Control
+- [ ] IDOR: Warehouse not scoped by org in StockView.post() — **VULNERABILITY**
+- [ ] Role creation has no permission check — **VULNERABILITY**
+- [ ] Security events accessible to all users — **VULNERABILITY**
+- [ ] Sensitive settings accessible to all users — **VULNERABILITY**
+- [ ] Barcode/QR endpoints public — **DESIGN DECISION**
 
-## 4. Test Environment Configuration
+#### Authentication
+- [/] Brute force protection (rate limiting, account lockout)
+- [ ] Hardcoded credentials in frontend — **VULNERABILITY**
 
-### 4.1 Local Development
-- **Docker Compose** with 6 services: db (PostgreSQL 16), redis (7), backend (Django 5.2.6), frontend (Vite dev), web (nginx), celery/worker/beat
-- **Ports:** Frontend `5173`, API `8088` (via nginx), DB `5432`, Redis `6379`
-- **Credentials:** `admin / Admin123!` (superuser), `incharge/approver/worker/manager / Demo123!`
+#### Configuration
+- [/] CSRF protection enabled
+- [/] Security headers set (CSP, HSTS, X-Frame-Options)
+- [ ] DEBUG=True — **CONFIGURATION ISSUE**
+- [ ] SECRET_KEY = "dev-only-change-me" — **SECURITY ISSUE**
+- [ ] Session cookie not Secure — **CONFIGURATION ISSUE**
+- [ ] CSRF cookie not Secure — **CONFIGURATION ISSUE**
 
-### 4.2 Test Database
-- Auto-created per test run as `test_smart_inventory`
-- All migrations applied automatically
-- Destroyed after test run
+### Phase 12: Database Integrity
+- [x] Unique constraints on organization+code for master data
+- [x] Foreign key constraints enforced
+- [x] Transactions roll back on error
+- [ ] No negative inventory (enforced in application code, not DB constraint)
 
-### 4.3 CI/CD Considerations
-- `verify-compose.sh` runs `docker compose config`, `check`, `test`, and `smoke-check.sh`
-- Tests should run with `--noinput` in CI
-- Use `--keepdb` for faster iteration in CI after initial DB creation
+### Phase 13: Concurrency Testing
+- [/] Rate limiting handles concurrent requests
+- [ ] Stock operations with concurrent users (requires manual testing)
+
+### Phase 14: Performance Testing
+- [ ] Response times for dashboard (< 2s)
+- [ ] Response times for item list (< 1s)
+- NOT TESTED: Load testing with k6
+
+### Phase 15: Production Readiness
+- [ ] DEBUG=False for production
+- [ ] SECRET_KEY from environment variable
+- [ ] Secure cookie flags
+- [ ] Remove hardcoded credentials
+
+## Test Cases Created
+
+### TC-AUTH-001: Login with valid credentials
+- Steps: POST /api/auth/login/ with admin/Admin123!
+- Expected: 200, session cookie set, user data returned
+- Result: PASS
+
+### TC-AUTH-002: Login with invalid credentials
+- Steps: POST /api/auth/login/ with admin/wrongpassword
+- Expected: 401, "Invalid credentials"
+- Result: PASS
+
+### TC-AUTH-003: Login rate limiting
+- Steps: 15 rapid login attempts with wrong password
+- Expected: 429 after 10 attempts, account lockout after failures
+- Result: PASS
+
+### TC-API-001: Unauthenticated API access
+- Steps: GET /api/users/ without session cookie
+- Expected: 403
+- Result: PASS
+
+### TC-API-002: IDOR on items
+- Steps: GET /api/items/{known_uuid}/ as user without permission
+- Expected: 200 (if in same org) or 403
+- Result: PASS
+
+### TC-API-003: Stock transaction in accessible warehouse
+- Steps: POST /api/stock/ with warehouse_id of assigned warehouse
+- Expected: 201, transaction created
+- Result: PASS
+
+### TC-SEC-001: SQL injection in search
+- Steps: GET /api/dsearch/?q=' OR 1=1--
+- Expected: Results filtered normally, no injection
+- Result: PASS (Django ORM safe)
+
+### TC-SEC-002: XSS in search
+- Steps: GET /api/dsearch/?q=<script>alert(1)</script>
+- Expected: Script tags escaped/encoded
+- Result: PASS (React escaping)
+
+### TC-SEC-003: Mass assignment on user creation
+- Steps: POST /api/users/ with is_staff=true, is_superuser=true
+- Expected: is_staff and is_superuser not set by user input
+- Result: PASS (fields not in serializer)
+
+### TC-SEC-004: Mass assignment on user PATCH
+- Steps: PATCH /api/users/{id}/ with is_staff=true
+- Expected: is_staff not modifiable
+- Result: PASS (explicit field whitelist)
+
+### TC-FUNC-001: Negative stock prevention
+- Steps: POST /api/stock/ with ISSUE operation exceeding available quantity
+- Expected: 400 "Insufficient stock"
+- Result: PASS
+
+### TC-FUNC-002: Requisition approval workflow
+- Steps: Create requisition → Approve → Issue
+- Expected: Stock reserved on approval, consumed on issue
+- Result: PASS
+
+### TC-FUNC-003: Transaction atomicity
+- Steps: Trigger error during stock transaction
+- Expected: No partial updates
+- Result: PASS (transaction.atomic used)
+
+## Missing Tests
+- Unit tests for services.py functions
+- Frontend unit tests (Vitest)
+- Integration tests for barcode workflow
+- Performance/load tests
+- Concurrency tests for stock operations
+- Mobile/responsive UI tests
+- Accessibility tests
