@@ -185,3 +185,115 @@ def poll_all_external_systems():
     for system in systems:
         results.append(poll_external_items_task.delay(system.id))
     return {'status': 'queued', 'count': len(results)}
+
+
+# ---------------------------------------------------------------------------
+# Phase 2.8 — Proactive Background Agent tasks
+# ---------------------------------------------------------------------------
+# Each task wraps a background intelligence job. They run Stage-1 services,
+# create AIInsight + Notification records, and update AIInsightJob status.
+# No task executes inventory transactions — only alerts/recommendations.
+
+AI_JOB_MAX_RETRIES = 3
+AI_JOB_TIMEOUT_SECONDS = 300
+
+
+def _run_ai_job(job_type, organization_id=None, warehouse_id=None, user_id=None,
+                max_retries=AI_JOB_MAX_RETRIES):
+    """Dispatch a single AI intelligence job.
+
+    Delegates to ``run_background_intelligence_job`` in ``app.agent.services``.
+    Wrapped by individual Celery tasks so each job type has its own retry policy.
+    """
+    from app.agent.services import run_background_intelligence_job
+    return run_background_intelligence_job(
+        job_type=job_type,
+        organization_id=organization_id,
+        warehouse_id=warehouse_id,
+        user_id=user_id,
+        max_retries=max_retries,
+    )
+
+
+@shared_task(
+    bind=True, max_retries=AI_JOB_MAX_RETRIES,
+    soft_time_limit=AI_JOB_TIMEOUT_SECONDS,
+    name='app.tasks.ai_stockout_scan',
+)
+def ai_stockout_scan(self, organization_id=None, warehouse_id=None, user_id=None):
+    return _run_ai_job('STOCKOUT_SCAN', organization_id, warehouse_id, user_id)
+
+
+@shared_task(
+    bind=True, max_retries=AI_JOB_MAX_RETRIES,
+    soft_time_limit=AI_JOB_TIMEOUT_SECONDS,
+    name='app.tasks.ai_reorder_scan',
+)
+def ai_reorder_scan(self, organization_id=None, warehouse_id=None, user_id=None):
+    return _run_ai_job('REORDER_SCAN', organization_id, warehouse_id, user_id)
+
+
+@shared_task(
+    bind=True, max_retries=AI_JOB_MAX_RETRIES,
+    soft_time_limit=AI_JOB_TIMEOUT_SECONDS,
+    name='app.tasks.ai_anomaly_scan',
+)
+def ai_anomaly_scan(self, organization_id=None, warehouse_id=None, user_id=None):
+    return _run_ai_job('ANOMALY_SCAN', organization_id, warehouse_id, user_id)
+
+
+@shared_task(
+    bind=True, max_retries=AI_JOB_MAX_RETRIES,
+    soft_time_limit=AI_JOB_TIMEOUT_SECONDS,
+    name='app.tasks.ai_requisition_review',
+)
+def ai_requisition_review(self, organization_id=None, warehouse_id=None, user_id=None):
+    return _run_ai_job('REQUISITION_REVIEW', organization_id, warehouse_id, user_id)
+
+
+@shared_task(
+    bind=True, max_retries=AI_JOB_MAX_RETRIES,
+    soft_time_limit=AI_JOB_TIMEOUT_SECONDS,
+    name='app.tasks.ai_transfer_review',
+)
+def ai_transfer_review(self, organization_id=None, warehouse_id=None, user_id=None):
+    return _run_ai_job('TRANSFER_REVIEW', organization_id, warehouse_id, user_id)
+
+
+@shared_task(
+    bind=True, max_retries=AI_JOB_MAX_RETRIES,
+    soft_time_limit=AI_JOB_TIMEOUT_SECONDS,
+    name='app.tasks.ai_audit_variance_review',
+)
+def ai_audit_variance_review(self, organization_id=None, warehouse_id=None, user_id=None):
+    return _run_ai_job('AUDIT_VARIANCE', organization_id, warehouse_id, user_id)
+
+
+@shared_task(
+    bind=True, max_retries=AI_JOB_MAX_RETRIES,
+    soft_time_limit=AI_JOB_TIMEOUT_SECONDS,
+    name='app.tasks.ai_daily_brief',
+)
+def ai_daily_brief(self, organization_id=None, warehouse_id=None, user_id=None):
+    return _run_ai_job('DAILY_BRIEF', organization_id, warehouse_id, user_id)
+
+
+@shared_task(
+    bind=True, max_retries=AI_JOB_MAX_RETRIES,
+    soft_time_limit=AI_JOB_TIMEOUT_SECONDS,
+    name='app.tasks.ai_weekly_summary',
+)
+def ai_weekly_summary(self, organization_id=None, warehouse_id=None, user_id=None):
+    return _run_ai_job('WEEKLY_SUMMARY', organization_id, warehouse_id, user_id)
+
+
+@shared_task(
+    bind=True, max_retries=1,
+    soft_time_limit=600,
+    name='app.tasks.ai_run_due_jobs',
+)
+def ai_run_due_jobs(self):
+    """Scan for enabled AIInsightJob records whose next_run_at is due and dispatch them."""
+    from app.agent.services import dispatch_due_jobs
+    return dispatch_due_jobs()
+

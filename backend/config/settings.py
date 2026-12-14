@@ -124,6 +124,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'app.tasks.poll_all_external_systems',
         'schedule': crontab(minute=0, hour='*/2'),
     },
+    'ai-run-due-jobs': {
+        'task': 'app.tasks.ai_run_due_jobs',
+        'schedule': crontab(minute='*/5'),
+    },
 }
 
 LOGGING = {

@@ -1,6 +1,7 @@
 from django.urls import path
 from .views import *
 from .ai.views import *
+from .agent.views import *
 
 urlpatterns = [
     path('health/', health),
@@ -40,6 +41,7 @@ urlpatterns = [
     path('items/', ItemView.as_view()),
     path('items/<uuid:pk>/', ItemView.as_view()),
     path('inventory/', InventoryListView.as_view()),
+    path('inventory/transactions/', InventoryTransactionListView.as_view()),
     path('inventory-units/', InventoryUnitsView.as_view()),
     path('inventory-unit-tracking/', InventoryUnitTrackingView.as_view()),
     path('identifiers/', IdentifierView.as_view()),
@@ -89,6 +91,7 @@ urlpatterns = [
     path('gate-passes/<uuid:pk>/<str:action>/', GatePassActionView.as_view()),
     path('security-events/', SecurityEventView.as_view()),
     path('settings/sensitive/', SensitiveSettingView.as_view()),
+    path('settings/reset/', ResetDatabaseView.as_view()),
     path('warehouse-tasks/', WarehouseTaskView.as_view()),
     path('warehouse-tasks/<uuid:pk>/<str:action>/', WarehouseTaskView.as_view()),
     path('picking-lists/', PickingListView.as_view()),
@@ -110,4 +113,20 @@ urlpatterns = [
     path('ai/usage/', AIUsageLogView.as_view()),
     path('ai/execute/', AIToolExecuteView.as_view()),
     path('ai/chat/', AICopilotView.as_view()),
+    path('agent/tools/', AgentToolListView.as_view()),
+    path('agent/chat/', AgentChatView.as_view()),
+    path('agent/sessions/', AgentSessionView.as_view()),
+    path('agent/sessions/<uuid:session_id>/', AgentSessionView.as_view()),
+    path('agent/proposals/', AgentProposalListView.as_view()),
+    path('agent/proposals/<uuid:pk>/', AgentProposalDetailView.as_view()),
+    path('agent/proposals/<uuid:pk>/confirm/', AgentProposalDetailView.as_view()),
+    path('agent/proposals/<uuid:pk>/execute/', AgentProposalDetailView.as_view()),
+    path('agent/jobs/', AIInsightJobView.as_view()),
+    path('agent/jobs/metrics/', AIInsightJobMetricsView.as_view()),
+    path('agent/jobs/<uuid:pk>/', AIInsightJobView.as_view()),
+    path('agent/jobs/<uuid:pk>/run/', AIInsightJobView.as_view()),
+    path('agent/jobs/<uuid:pk>/toggle/', AIInsightJobView.as_view()),
+    path('agent/jobs/<uuid:pk>/history/', AIInsightJobHistoryView.as_view()),
+    path('agent/health/', AIHealthView.as_view()),
+    path('agent/metrics/', AIMetricsView.as_view()),
 ]

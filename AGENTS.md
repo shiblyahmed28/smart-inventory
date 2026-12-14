@@ -81,3 +81,8 @@ Every significant feature must have automated tests for:
 
 ## Completion reporting
 Never say a phase is complete unless its acceptance criteria have been verified against the actual repository and tests.
+
+## Commands
+- Backend tests: `cd backend && python manage.py test app.tests_<phase> --keepdb --verbosity=2`
+- Frontend tests: `cd frontend && npx vitest run`
+- Typecheck: `cd frontend && npx tsc --noEmit` (if tsconfig exists)

@@ -17,7 +17,7 @@ MODELS = [
     PasswordResetToken, SystemSetting, ReportDefinition, ReportColumn, ReportRoleAccess,
     SavedReport, ReportExecution, InventoryMonthlySnapshot, InventoryMonthlySnapshotLine,
     HardwareDevice, HardwareEvent, DeviceHealth, IntegrationSystem, ExternalItemMapping, ImportJob,
-    AIModelVersion, AIUsageLog, AIDocument,
+    AIModelVersion, AIUsageLog, AIDocument, AIActionProposal, AIInsightJob,
 ]
 for model in MODELS:
     try:

@@ -66,19 +66,131 @@ class MockAIProvider(AIProvider):
         self.is_mock = True
 
     def chat(self, messages, tools=None, temperature=0.0):
-        text = (
-            "I am a read-only inventory assistant. I can only answer questions "
-            "using the authorized tools available to me. Ask about stock, items, "
-            "or demand forecasts for your warehouse."
-        )
+        from app.ai.exceptions import AIProviderError
+        tool_schemas = tools or []
+        _tool_names = []
+        for t in tool_schemas:
+            fn = t.get("function", t)
+            _tool_names.append(fn.get("name", ""))
+        tool_names = [n for n in _tool_names if n]
+        last_user_text = ""
+        for m in reversed(messages):
+            if isinstance(m, dict) and m.get("role") == "user" and m.get("content"):
+                last_user_text = m["content"][-1].get("text", "") if isinstance(m["content"], list) else m["content"]
+                break
+
+        intent = self._classify(last_user_text)
+        tool_call = None
+        if intent and intent in tool_names and tools:
+            tool_call = self._build_call(intent, last_user_text, tool_schemas)
+            if tool_call is None:
+                for fallback in self._fallback_intents(intent, tool_names):
+                    tool_call = self._build_call(fallback, last_user_text, tool_schemas)
+                    if tool_call is not None:
+                        break
+
+        if tool_call:
+            return AIResponse(
+                text="",
+                model=self.model,
+                provider="mock",
+                is_mock=True,
+                tool_calls=[tool_call],
+                usage={"prompt_tokens": 10, "completion_tokens": 5},
+            )
         return AIResponse(
-            text=text,
+            text="I can help you with inventory questions about stock levels, item details, "
+                 "forecasts, reorder recommendations, anomalies, audit insights, reports, "
+                 "item movements, and warehouses. What would you like to know?",
             model=self.model,
             provider="mock",
             is_mock=True,
             tool_calls=[],
-            usage={"prompt_tokens": 0, "completion_tokens": 0},
+            usage={"prompt_tokens": 10, "completion_tokens": 5},
         )
+
+    def _classify(self, text: str) -> str:
+        t = text.lower()
+        if any(w in t for w in ["forecast", "demand", "future"]):
+            return "get_forecast"
+        if any(w in t for w in ["stockout", "short", "running out"]):
+            return "get_stockout_predictions"
+        if any(w in t for w in ["anomal", "discrepan", "unusual"]):
+            return "get_anomalies"
+        if any(w in t for w in ["reorder", "buy", "order", "purchase"]):
+            return "get_reorder_recommendations"
+        if any(w in t for w in ["cycle count", "count item", "audit item", "counting"]):
+            return "get_cycle_count_priority"
+        if any(w in t for w in ["audit", "last audit", "audit log"]):
+            return "get_audit_insights"
+        if any(w in t for w in ["report", "summary", "analytics"]):
+            return "get_reports"
+        if any(w in t for w in ["movement", "transaction", "history", "recent"]):
+            return "get_item_movements"
+        if any(w in t for w in ["items", "item", "sku"]):
+            return "get_item"
+        if any(w in t for w in ["stock", "quantity", "on hand", "balance", "level"]):
+            return "get_current_stock"
+        if any(w in t for w in ["warehouse", "location", "where"]):
+            return "get_warehouses"
+        return ""
+
+    def _fallback_intents(self, intent: str, tool_names: list) -> list:
+        candidates = {
+            "get_current_stock": ["get_stock_by_location", "get_available_stock",
+                                  "search_items", "get_items", "get_warehouses",
+                                  "get_anomalies", "get_reports"],
+            "get_item": ["search_items", "get_items", "get_warehouses"],
+            "get_forecast": ["get_anomalies", "get_reports", "get_reorder_recommendations",
+                             "get_stockout_predictions", "get_audit_insights",
+                             "get_cycle_count_priority", "search_items"],
+            "get_reorder_recommendations": ["get_anomalies", "get_reports", "get_forecast",
+                                             "search_items", "get_warehouses"],
+            "get_anomalies": ["get_reports", "get_forecast", "get_reorder_recommendations",
+                              "search_items", "get_warehouses"],
+            "get_reports": ["get_anomalies", "get_forecast", "get_reorder_recommendations",
+                            "search_items", "get_warehouses"],
+            "get_item_movements": ["search_items", "get_items", "get_warehouses"],
+            "get_stockout_predictions": ["get_anomalies", "get_reports", "get_forecast",
+                                         "search_items"],
+            "get_audit_insights": ["get_reports", "get_anomalies", "search_items"],
+            "get_cycle_count_priority": ["get_reports", "get_anomalies", "search_items"],
+        }
+        desired = candidates.get(intent, ["search_items", "get_warehouses", "get_anomalies", "get_reports"])
+        return [c for c in desired if c in tool_names]
+
+    def _build_call(self, intent: str, text: str, tool_schemas: list) -> dict:
+        schema = next((t for t in tool_schemas if t.get("function", t).get("name") == intent), {})
+        fn_def = schema.get("function", schema)
+        params = fn_def.get("parameters", schema.get("input_schema", {}))
+        props = params.get("properties", {}) if isinstance(params, dict) else {}
+        required = params.get("required", []) if isinstance(params, dict) else []
+        _contextual = {"warehouse_id", "warehouse", "location_id", "location"}
+        arguments = {}
+        import re
+        for prop_name, prop_info in props.items():
+            if prop_name == "item_id":
+                m = re.search(r'[A-Z0-9]{3,}', text)
+                arguments[prop_name] = m.group(0) if m else ""
+            elif prop_name == "sku":
+                m = re.search(r'SKU\s*:\s*(\S+)', text, re.IGNORECASE) or re.search(r'[A-Z0-9]{3,}', text)
+                arguments[prop_name] = m.group(0) if m else ""
+            elif prop_name == "warehouse_id" or prop_name == "warehouse":
+                pass
+            elif prop_name == "days":
+                arguments[prop_name] = 30
+            elif prop_name in ("page", "limit"):
+                arguments[prop_name] = 1 if prop_name == "page" else 20
+            elif prop_name == "start_date":
+                arguments[prop_name] = ""
+            elif prop_name == "end_date":
+                arguments[prop_name] = ""
+        for req in required:
+            if req in _contextual:
+                continue
+            if arguments.get(req) == "":
+                return None
+        return {"name": intent, "arguments": arguments, "id": f"call_{intent}"}
 
     def health(self):
         return {
@@ -99,9 +211,11 @@ class OpenAIProvider(AIProvider):
     falls back to the mock provider.
     """
 
-    def __init__(self, api_key=None, timeout=5.0, max_tokens=256, model="gpt-4o-mini"):
+    def __init__(self, api_key=None, timeout=5.0, max_tokens=256, model="gpt-4o-mini",
+                 base_url=None):
         super().__init__(timeout=timeout, max_tokens=max_tokens, model=model)
         self.api_key = api_key
+        self.base_url = base_url or os.getenv("OPENAI_API_BASE")
         self.is_mock = False
 
     def chat(self, messages, tools=None, temperature=0.0):
@@ -113,7 +227,10 @@ class OpenAIProvider(AIProvider):
             raise AIProviderError("OpenAI SDK not installed.") from exc
 
         start = time.monotonic()
-        client = _oa.OpenAI(api_key=self.api_key, timeout=self.timeout)
+        cli_kwargs = {"api_key": self.api_key, "timeout": self.timeout}
+        if self.base_url:
+            cli_kwargs["base_url"] = self.base_url
+        client = _oa.OpenAI(**cli_kwargs)
         kwargs = {
             "model": self.model,
             "messages": messages,
@@ -169,12 +286,19 @@ class OpenAIProvider(AIProvider):
 
 
 def get_ai_provider():
-    """Factory: returns a mock provider unless an explicit key is present.
+    """Factory: returns a provider based on environment configuration.
 
-    Keeps the default offline/CPU-friendly. External providers are optional
+    Priority:
+    1. If OPENAI_API_KEY is set, return OpenAIProvider (supports any OpenAI-compatible
+       endpoint via OPENAI_API_BASE, e.g. DeepSeek at https://api.deepseek.com/v1)
+    2. Otherwise, return MockAIProvider (offline, deterministic)
+
+    This keeps the default offline/CPU-friendly. External providers are optional
     adapters selected by configuration, never a domain dependency.
     """
     api_key = os.getenv("OPENAI_API_KEY") or None
     if api_key:
-        return OpenAIProvider(api_key=api_key)
+        model = os.getenv("OPENAI_API_MODEL", "gpt-4o-mini")
+        base_url = os.getenv("OPENAI_API_BASE")
+        return OpenAIProvider(api_key=api_key, model=model, base_url=base_url)
     return MockAIProvider()

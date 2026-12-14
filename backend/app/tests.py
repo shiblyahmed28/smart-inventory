@@ -1,6 +1,7 @@
 from datetime import timedelta
 from decimal import Decimal
 import hashlib
+import json
 from django.contrib.auth.models import User
 from django.core import signing
 from django.test import TestCase, TransactionTestCase
@@ -5815,3 +5816,929 @@ class AI10RedistributionTests(AI9SupplierIntelligenceTests):
         self.assertIn('get_redistribution_plan', names)
         labels = {t['name']: t['source_label'] for t in r.data}
         self.assertEqual(labels['get_redistribution_plan'], 'CALCULATION')
+
+
+class Stage2Phase2_1AgentFoundationTests(TestCase):
+    """Tests for Stage-2 Phase 2.1 — Inventory AI Agent Foundation.
+
+    Covers: agent context isolation, tool registry schema + validation,
+    authorization hooks, read-only invariant, provider-failure handling,
+    audit metadata, and the agent API endpoint.
+    """
+
+    def setUp(self):
+        from app.agent.registry import (
+            get_registry, AgentTool, build_default_registry,
+            READ, PROPOSE, EXECUTE, SCOPE_ORG, SCOPE_WAREHOUSE, SCOPE_LOCATION,
+        )
+        from app.agent.policy import PolicyChecker, PolicyViolation
+        from app.agent.context import build_context, AgentContext
+        from app.agent.orchestrator import AgentOrchestrator, AgentError
+        from app.agent.views import AgentChatView, AgentToolListView
+
+        self.get_registry = get_registry
+        self.AgentTool = AgentTool
+        self.build_default_registry = build_default_registry
+        self.READ = READ
+        self.PROPOSE = PROPOSE
+        self.EXECUTE = EXECUTE
+        self.SCOPE_ORG = SCOPE_ORG
+        self.SCOPE_WAREHOUSE = SCOPE_WAREHOUSE
+        self.SCOPE_LOCATION = SCOPE_LOCATION
+        self.PolicyChecker = PolicyChecker
+        self.PolicyViolation = PolicyViolation
+        self.build_context = build_context
+        self.AgentContext = AgentContext
+        self.AgentOrchestrator = AgentOrchestrator
+        self.AgentError = AgentError
+
+        self.client = APIClient()
+        self.org_a = Organization.objects.create(code='AGT', name_en='Agent Org A')
+        self.org_b = Organization.objects.create(code='AGB', name_en='Agent Org B')
+        self.admin = User.objects.create_superuser('agent_admin', 'admin@agt.local', 'Admin123!')
+        UserProfile.objects.create(user=self.admin)
+        OrganizationMembership.objects.create(user=self.admin, organization=self.org_a)
+
+        self.wh_a = Warehouse.objects.create(organization=self.org_a, code='AGTW', name_en='Agent Warehouse A')
+        self.wh_b = Warehouse.objects.create(organization=self.org_b, code='AGB_W2', name_en='Agent Org B Wh')
+        self.wh_a2 = Warehouse.objects.create(organization=self.org_a, code='AGTW2', name_en='Agent Warehouse A2')
+        self.loc_a = Location.objects.create(warehouse=self.wh_a, code='LOC-A', name_en='Location A')
+
+        self.cat = Category.objects.create(organization=self.org_a, code='AGCAT', name_en='Cat')
+        self.uom = UOM.objects.create(organization=self.org_a, code='AGU', name_en='Piece')
+        self.typ = ItemType.objects.create(organization=self.org_a, category=self.cat, code='AG-PEN',
+                                           name_en='Pen', base_uom=self.uom, tracking_mode='BULK')
+        self.item = Item.objects.create(organization=self.org_a, category=self.cat, item_type=self.typ,
+                                        sku='AG-001', name_en='Agent Test Pen')
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='OPENING',
+                               item=self.item, quantity=Decimal('100'), unit_cost=Decimal('10'))
+
+        # Staff user: STOCK_VIEW scoped to wh_a only.
+        self.staff = User.objects.create_user('agent_staff', 'staff@agt.local', 'Demo123!')
+        UserProfile.objects.create(user=self.staff)
+        OrganizationMembership.objects.create(user=self.staff, organization=self.org_a)
+        for code, module, name in [('STOCK_VIEW', 'Inventory', 'View Stock'),
+                                   ('ITEM_VIEW', 'Items', 'View Items')]:
+            PermissionDef.objects.get_or_create(code=code, defaults={'module': module, 'name_en': name})
+        role = Role.objects.create(organization=self.org_a, code='AG_STAFF', name_en='Agent Staff')
+        RolePermission.objects.create(role=role, permission=PermissionDef.objects.get(code='STOCK_VIEW'))
+        RoleWarehouseScope.objects.create(role=role, warehouse=self.wh_a)
+        UserRoleAssignment.objects.create(user=self.staff, role=role, warehouse=self.wh_a)
+
+        # AI feature flag ON
+        SystemSetting.objects.update_or_create(organization=self.org_a, key='ai.enabled', warehouse=None,
+                                               defaults={'value_json': True, 'is_sensitive': False, 'scope_type': 'ORGANIZATION'})
+        AIModelVersion.objects.create(provider='mock', model='mock-simple', version='v1',
+                                      is_active=True, is_offline_capable=True, is_default=True)
+
+    # === Registry tests ===
+
+    def test_registry_builds_all_read_tools(self):
+        reg = self.build_default_registry()
+        names = {t.name for t in reg.all()}
+        expected = {
+            "search_items", "get_item", "get_warehouses", "get_locations",
+            "get_current_stock", "get_available_stock", "get_stock_by_warehouse",
+            "get_stock_by_location", "get_item_movements", "search_requisitions",
+            "search_transfers", "search_audits", "get_forecast",
+            "get_reorder_recommendations", "get_anomalies", "get_reports",
+        }
+        self.assertTrue(expected.issubset(names), f"Missing tools: {expected - names}")
+
+    def test_all_tools_are_read_or_propose(self):
+        """Phase 2.2: all tools must be READ or PROPOSE; none may be EXECUTE."""
+        reg = self.get_registry()
+        for tool in reg.all():
+            self.assertIn(tool.operation_type, (self.READ, self.PROPOSE),
+                          f"Tool '{tool.name}' has operation_type '{tool.operation_type}'; "
+                          f"only READ/PROPOSE allowed (no EXECUTE).")
+
+    def test_tool_contract_schema_fields(self):
+        reg = self.get_registry()
+        tool = reg.get("get_current_stock")
+        self.assertIsNotNone(tool)
+        self.assertIn("type", tool.input_schema)
+        self.assertIn("properties", tool.input_schema)
+        self.assertIn("required", tool.input_schema)
+        self.assertEqual(tool.scope, self.SCOPE_WAREHOUSE)
+        self.assertEqual(tool.operation_type, self.READ)
+        self.assertIn("audit_event", tool.to_dict())
+
+    def test_tool_to_llm_schema(self):
+        reg = self.get_registry()
+        schema = reg.get("search_items").to_llm_schema()
+        self.assertEqual(schema["type"], "function")
+        self.assertEqual(schema["function"]["name"], "search_items")
+        self.assertIn("parameters", schema["function"])
+
+    # === Context isolation tests ===
+
+    def test_context_user_org_and_permissions(self):
+        ctx = self.build_context(self.admin, self.wh_a)
+        self.assertEqual(ctx.organization_id, self.org_a.id)
+        self.assertIn(self.wh_a.id, ctx.warehouse_ids)
+        self.assertTrue(ctx.has_perm("STOCK_VIEW"))
+
+    def test_context_warehouse_scope_excludes_foreign_warehouse(self):
+        ctx = self.build_context(self.staff, self.wh_a)
+        self.assertTrue(ctx.warehouse_allowed(self.wh_a.id))
+        self.assertFalse(ctx.warehouse_allowed(self.wh_b.id))
+
+    def test_context_super_admin_sees_all_warehouses(self):
+        ctx = self.build_context(self.admin)
+        self.assertTrue(ctx.warehouse_allowed(self.wh_a.id))
+
+    def test_context_anonymous_raises(self):
+        self.assertRaises(ValueError, lambda: self.build_context(None))
+
+    # === Policy / authorization tests ===
+
+    def test_policy_allows_read_tool(self):
+        ctx = self.build_context(self.staff, self.wh_a)
+        checker = self.PolicyChecker(self.get_registry())
+        tool = checker.validate(ctx, "get_current_stock", {"item_id": self.item.id, "warehouse_id": self.wh_a.id})
+        self.assertEqual(tool.name, "get_current_stock")
+
+    def test_policy_denies_foreign_warehouse(self):
+        ctx = self.build_context(self.staff, self.wh_a)
+        checker = self.PolicyChecker(self.get_registry())
+        with self.assertRaises(self.PolicyViolation):
+            checker.validate(ctx, "get_current_stock", {"item_id": self.item.id, "warehouse_id": self.wh_b.id})
+
+    def test_policy_denies_unknown_tool(self):
+        ctx = self.build_context(self.admin)
+        checker = self.PolicyChecker(self.get_registry())
+        with self.assertRaises(self.PolicyViolation):
+            checker.validate(ctx, "nonexistent_tool", {})
+
+    def test_proposal_denies_execute_operation_type(self):
+        """EXECUTE tools are rejected by the policy checker."""
+        # Use a fresh registry to avoid polluting the shared singleton
+        reg = self.build_default_registry()
+        exec_tool = self.AgentTool(
+            name="_test_exec",
+            description="test",
+            input_schema={"type": "object", "properties": {}},
+            output_schema={"type": "object"},
+            permission="STOCK_VIEW",
+            scope=self.SCOPE_WAREHOUSE,
+            operation_type=self.EXECUTE,
+        )
+        reg.register(exec_tool, lambda args, ctx: {})
+        ctx = self.build_context(self.admin, self.wh_a)
+        checker = self.PolicyChecker(reg)
+        with self.assertRaises(self.PolicyViolation):
+            checker.validate(ctx, "_test_exec", {"warehouse_id": str(self.wh_a.id)})
+
+    def test_policy_available_tools_filters_by_permission(self):
+        ctx_staff = self.build_context(self.staff, self.wh_a)
+        checker = self.PolicyChecker(self.get_registry())
+        names = [t.name for t in checker.available_tools(ctx_staff)]
+        self.assertIn("get_current_stock", names)
+        # search_audits requires AUDIT_VIEW which staff doesn't have
+        self.assertNotIn("search_audits", names)
+
+    # === Registry execute tests ===
+
+    def test_registry_execute_unknown_tool(self):
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("nonexistent", {"item_id": self.item.id}, ctx)
+        self.assertFalse(result["ok"])
+
+    def test_registry_execute_read_tool(self):
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("get_current_stock", {"item_id": self.item.id, "warehouse_id": self.wh_a.id}, ctx)
+        self.assertTrue(result["ok"])
+        self.assertEqual(float(result["result"]["available"]), 100.0)
+
+    # === Orchestrator tests ===
+
+    def test_orchestrator_creates_context(self):
+        orch = self.AgentOrchestrator(self.admin, self.wh_a)
+        self.assertIsNotNone(orch.context)
+        self.assertEqual(orch.context.warehouse_ids[0], self.wh_a.id)
+
+    def test_orchestrator_chat_returns_reply(self):
+        orch = self.AgentOrchestrator(self.admin, self.wh_a)
+        result = orch.chat("What items do you have?", args={})
+        self.assertIn("reply", result)
+        self.assertIn("session_id", result)
+        self.assertIn("provider", result)
+
+    def test_orchestrator_chat_with_warehouse_scope(self):
+        orch = self.AgentOrchestrator(self.staff, self.wh_a)
+        result = orch.chat("Stock of AG-001?", args={"warehouse_id": str(self.wh_a.id)})
+        self.assertIn("reply", result)
+
+    def test_orchestrator_provider_failure_handled(self):
+        class _BadProvider:
+            model = "broken"
+            is_mock = False
+            def chat(self, messages, tools=None, temperature=0.0):
+                from app.ai.exceptions import AIProviderError
+                raise AIProviderError("simulated outage")
+            def health(self):
+                return {"available": False}
+        orch = self.AgentOrchestrator(self.admin, self.wh_a, provider=_BadProvider())
+        result = orch.chat("hello?", args={})
+        self.assertIn("provider_error", result["warnings"])
+        self.assertIn("error", result["reply"].lower())
+
+    def test_orchestrator_audit_logged(self):
+        before = AIUsageLog.objects.filter(feature="agent_chat").count()
+        orch = self.AgentOrchestrator(self.admin, self.wh_a)
+        orch.chat("hello?", args={})
+        after = AIUsageLog.objects.filter(feature="agent_chat").count()
+        self.assertGreater(after, before)
+
+    # === API endpoint tests ===
+
+    def test_agent_tool_list_endpoint(self):
+        self.client.force_authenticate(user=self.admin)
+        r = self.client.get('/api/agent/tools/', format='json')
+        self.assertEqual(r.status_code, 200)
+        names = [t['name'] for t in r.data['tools']]
+        self.assertIn('get_current_stock', names)
+        self.assertIn('search_items', names)
+
+    def test_agent_tool_list_requires_auth(self):
+        r = self.client.get('/api/agent/tools/', format='json')
+        self.assertIn(r.status_code, (401, 403))
+
+    def test_agent_tool_list_excludes_foreign_warehouse_tool(self):
+        self.client.force_authenticate(user=self.staff)
+        r = self.client.get(f'/api/agent/tools/?warehouse_id={self.wh_b.id}', format='json')
+        self.assertEqual(r.status_code, 404)
+
+    def test_agent_chat_endpoint(self):
+        self.client.force_authenticate(user=self.admin)
+        r = self.client.post('/api/agent/chat/',
+                             {'message': 'What is the stock of AG-001?', 'warehouse_id': str(self.wh_a.id)},
+                             format='json')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('reply', r.data)
+        self.assertIn('session_id', r.data)
+
+    def test_agent_chat_requires_message(self):
+        self.client.force_authenticate(user=self.admin)
+        r = self.client.post('/api/agent/chat/', {}, format='json')
+        self.assertEqual(r.status_code, 400)
+
+    def test_agent_chat_requires_auth(self):
+        r = self.client.post('/api/agent/chat/', {'message': 'hello'}, format='json')
+        self.assertIn(r.status_code, (401, 403))
+
+    def test_agent_chat_cross_org_warehouse_blocked(self):
+        self.client.force_authenticate(user=self.staff)
+        r = self.client.post('/api/agent/chat/',
+                             {'message': 'hello?', 'warehouse_id': str(self.wh_b.id)},
+                             format='json')
+        self.assertEqual(r.status_code, 404)
+
+    def test_agent_session_list_and_retrieve(self):
+        self.client.force_authenticate(user=self.admin)
+        r = self.client.post('/api/agent/chat/',
+                             {'message': 'hello', 'warehouse_id': str(self.wh_a.id)},
+                             format='json')
+        sid = r.data['session_id']
+        r2 = self.client.get('/api/agent/sessions/', format='json')
+        self.assertEqual(r2.status_code, 200)
+        self.assertTrue(len(r2.data) >= 1)
+        r3 = self.client.get(f'/api/agent/sessions/{sid}/', format='json')
+        self.assertEqual(r3.status_code, 200)
+        self.assertIn('conversation', r3.data)
+
+    def test_agent_session_cross_org_blocked(self):
+        self.client.force_authenticate(user=self.admin)
+        # Create session in org_a, then try to access from a user in org_b
+        r = self.client.post('/api/agent/chat/',
+                             {'message': 'hello', 'warehouse_id': str(self.wh_a.id)},
+                             format='json')
+        sid = str(r.data['session_id'])
+        # Log out from org_a user, log in as org_b admin
+        self.client.force_authenticate(user=None)
+        self.org_b_admin = User.objects.create_superuser('admin_b', 'admin@agb.local', 'Admin123!')
+        UserProfile.objects.create(user=self.org_b_admin)
+        OrganizationMembership.objects.create(user=self.org_b_admin, organization=self.org_b)
+        self.client.force_authenticate(user=self.org_b_admin)
+        r3 = self.client.get(f'/api/agent/sessions/{sid}/', format='json')
+        self.assertEqual(r3.status_code, 404)
+
+    # === UUID serialization regression tests ===
+
+    def test_tool_results_are_json_serializable(self):
+        """All tool handler return dicts must be JSON-serializable.
+
+        Regression test: models use UUIDField primary keys, so returning raw
+        UUID objects in tool results causes json.dumps() to fail in the API
+        response path.
+        """
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        args = {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id)}
+        result = reg.execute("get_current_stock", args, ctx)
+        self.assertTrue(result["ok"])
+        json.dumps(result)  # raises TypeError if UUID not serialized
+
+    def test_tool_results_all_tools_json_serializable(self):
+        """Every tool that can execute against test data must return JSON-serializable output."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        test_args = {
+            "search_items": {"query": "test", "limit": 10},
+            "get_item": {"item_id": str(self.item.id)},
+            "get_warehouses": {},
+            "get_locations": {"warehouse_id": str(self.wh_a.id)},
+            "get_current_stock": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id)},
+            "get_available_stock": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id)},
+            "get_stock_by_warehouse": {"item_id": str(self.item.id)},
+            "get_stock_by_location": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id)},
+            "get_item_movements": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id)},
+            "search_requisitions": {"limit": 10},
+            "search_transfers": {"limit": 10},
+            "search_audits": {"limit": 10},
+            "get_forecast": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "days": 30},
+            "get_reorder_recommendations": {"warehouse_id": str(self.wh_a.id)},
+            "get_anomalies": {"warehouse_id": str(self.wh_a.id)},
+            "get_reports": {"warehouse_id": str(self.wh_a.id), "type": "summary"},
+        }
+        for tool_name, args in test_args.items():
+            result = reg.execute(tool_name, args, ctx)
+            if result.get("ok"):
+                json.dumps(result)  # must not raise
+
+    def test_orchestrator_chat_result_is_json_serializable(self):
+        """The full chat() return dict (including tool_calls results) must be JSON-serializable."""
+        from app.ai.providers import AIResponse
+        mock_calls = [
+            {"name": "get_item", "arguments": {"item_id": str(self.item.id)}, "id": "call_1"},
+            {"name": "get_current_stock", "arguments": {"item_id": str(self.item.id),
+                                                         "warehouse_id": str(self.wh_a.id)}, "id": "call_2"},
+        ]
+        class _ToolCallProvider:
+            model = "test-provider"
+            is_mock = True
+            def chat(self, messages, tools=None, temperature=0.0):
+                return AIResponse(
+                    text="Here are the results:",
+                    model=self.model, provider="test", is_mock=True,
+                    tool_calls=mock_calls, usage={"prompt_tokens": 10, "completion_tokens": 5},
+                )
+            def health(self):
+                return {"available": True}
+        orch = self.AgentOrchestrator(self.admin, self.wh_a, provider=_ToolCallProvider())
+        result = orch.chat("What is the stock of AG-001?", args={"warehouse_id": str(self.wh_a.id)})
+        # The result dict must be JSON-serializable end-to-end
+        json.dumps(result)
+
+    # === Phase 2.2 PROPOSAL tool tests ===
+
+    def test_proposal_tools_registered(self):
+        """All 10 proposal tools must be registered with operation_type=PROPOSE."""
+        reg = self.get_registry()
+        expected = {
+            "prepare_requisition", "prepare_reservation", "prepare_stock_issue",
+            "prepare_stock_return", "prepare_transfer", "prepare_transfer_receipt",
+            "prepare_stock_adjustment", "prepare_audit", "prepare_audit_adjustment",
+            "prepare_damage",
+        }
+        proposal_tools = {t.name for t in reg.all() if t.operation_type == self.PROPOSE}
+        self.assertTrue(expected.issubset(proposal_tools),
+                        f"Missing proposal tools: {expected - proposal_tools}")
+
+    def test_proposal_tools_require_confirmation(self):
+        """All PROPOSAL tools must require confirmation."""
+        reg = self.get_registry()
+        for tool in reg.all():
+            if tool.operation_type == self.PROPOSE:
+                self.assertTrue(tool.confirmation_required,
+                                f"Proposal tool '{tool.name}' must require confirmation.")
+
+    def test_proposal_tools_have_no_execute(self):
+        """No EXECUTE tools should be registered."""
+        reg = self.get_registry()
+        exec_tools = [t for t in reg.all() if t.operation_type == self.EXECUTE]
+        self.assertEqual(len(exec_tools), 0, "No EXECUTE tools should be registered.")
+
+    def test_policy_allows_propose(self):
+        """PROPOSAL tools must pass policy validation."""
+        ctx = self.build_context(self.admin, self.wh_a)
+        checker = self.PolicyChecker(self.get_registry())
+        tool = checker.validate(ctx, "prepare_stock_issue",
+                                {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 10})
+        self.assertEqual(tool.operation_type, self.PROPOSE)
+
+    def test_proposal_prepare_requisition_valid(self):
+        """Happy path: prepare_requisition produces a valid handoff payload."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_requisition", {
+            "item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 10
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertEqual(data["endpoint"], "/api/requisitions/")
+        self.assertEqual(data["body"]["operation"] if "operation" in data["body"] else None, None)
+        self.assertIn("lines", data["body"])
+        self.assertEqual(data["body"]["lines"][0]["item_id"], str(self.item.id))
+        self.assertEqual(float(data["body"]["lines"][0]["quantity"]), 10.0)
+        json.dumps(result)  # must be serializable
+
+    def test_proposal_prepare_requisition_missing_quantity(self):
+        """Validation failure: quantity is required."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_requisition", {
+            "item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id)
+        }, ctx)
+        self.assertFalse(result["ok"])
+        self.assertIn("error", result)
+
+    def test_proposal_prepare_requisition_negative_quantity(self):
+        """Validation failure: quantity must be positive."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_requisition", {
+            "item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": -5
+        }, ctx)
+        self.assertFalse(result["ok"])
+
+    def test_proposal_prepare_requisition_exceeds_stock_warning(self):
+        """Warning when requested quantity exceeds available stock."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_requisition", {
+            "item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 200
+        }, ctx)
+        self.assertTrue(result["ok"])
+        self.assertTrue(len(result["result"]["warnings"]) > 0)
+
+    def test_proposal_prepare_stock_issue_valid(self):
+        """Happy path: prepare_stock_issue returns a proposal payload."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_stock_issue", {
+            "item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 10
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertEqual(data["body"]["operation"], "ISSUE")
+        self.assertEqual(data["body"]["item_id"], str(self.item.id))
+        self.assertEqual(data["body"]["warehouse_id"], str(self.wh_a.id))
+        self.assertEqual(data["confirmation_required"], True)
+        json.dumps(result)
+
+    def test_proposal_prepare_stock_issue_insufficient_stock(self):
+        """Proposal for issue exceeding stock should set blocked=True."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_stock_issue", {
+            "item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 200
+        }, ctx)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["result"]["blocked"])
+        self.assertTrue(len(result["result"]["warnings"]) > 0)
+
+    def test_proposal_prepare_stock_return_valid(self):
+        """Happy path: prepare_stock_return returns a proposal payload."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_stock_return", {
+            "item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 50, "unit_cost": 10.5
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertEqual(data["body"]["operation"], "RETURN")
+        self.assertEqual(float(data["body"]["unit_cost"]), 10.5)
+        json.dumps(result)
+
+    def test_proposal_prepare_transfer_valid(self):
+        """Happy path: prepare_transfer returns a proposal with lines."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_transfer", {
+            "source_warehouse_id": str(self.wh_a.id),
+            "destination_warehouse_id": str(self.wh_a2.id),
+            "lines": [{"item_id": str(self.item.id), "quantity": 10}],
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertEqual(data["endpoint"], "/api/transfers/")
+        self.assertEqual(len(data["body"]["lines"]), 1)
+        json.dumps(result)
+
+    def test_proposal_prepare_transfer_self_warehouse_blocked(self):
+        """Validation: source and destination must differ."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_transfer", {
+            "source_warehouse_id": str(self.wh_a.id),
+            "destination_warehouse_id": str(self.wh_a.id),
+            "lines": [{"item_id": str(self.item.id), "quantity": 10}],
+        }, ctx)
+        self.assertFalse(result["ok"])
+
+    def test_proposal_prepare_audit_valid(self):
+        """Happy path: prepare_audit returns a proposal payload."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_audit", {
+            "warehouse_id": str(self.wh_a.id),
+            "auditor_ids": [self.admin.id],
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertEqual(data["endpoint"], "/api/audits/")
+        self.assertEqual(data["body"]["warehouse_id"], str(self.wh_a.id))
+        self.assertEqual(data["body"]["auditor_ids"], [self.admin.id])
+        json.dumps(result)
+
+    def test_proposal_prepare_audit_missing_auditors(self):
+        """Validation: auditor_ids is required and must be non-empty."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_audit", {
+            "warehouse_id": str(self.wh_a.id),
+            "auditor_ids": [],
+        }, ctx)
+        self.assertFalse(result["ok"])
+
+    def test_proposal_prepare_audit_adjustment_valid(self):
+        """Happy path: prepare_audit_adjustment returns a proposal payload."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_audit_adjustment", {
+            "item_id": str(self.item.id),
+            "warehouse_id": str(self.wh_a.id),
+            "variance": -5,
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertIn("expected_effect", data)
+        self.assertEqual(data["body"]["operation"], "ADJUSTMENT")
+        json.dumps(result)
+
+    def test_proposal_prepare_audit_adjustment_negative_warning(self):
+        """Warning when adjustment would result in negative stock."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_audit_adjustment", {
+            "item_id": str(self.item.id),
+            "warehouse_id": str(self.wh_a.id),
+            "variance": -200,
+        }, ctx)
+        self.assertTrue(result["ok"])
+        self.assertTrue(len(result["result"]["warnings"]) > 0)
+
+    def test_proposal_requires_permission(self):
+        """Staff user (STOCK_VIEW only) cannot access STOCK_OUT proposal tools."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.staff, self.wh_a)
+        # staff has STOCK_VIEW but not STOCK_OUT
+        result =         reg.execute("prepare_stock_issue", {
+            "item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 10
+        }, ctx)
+        self.assertFalse(result["ok"])
+        # When ok=False, the error is in the top-level "error" key
+        self.assertIn("error", result)
+
+    def test_proposal_denies_foreign_warehouse(self):
+        """Proposal tool on a foreign warehouse must raise PermissionError."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.staff, self.wh_a)
+        result = reg.execute("prepare_stock_issue", {
+            "item_id": str(self.item.id), "warehouse_id": str(self.wh_b.id), "quantity": 10
+        }, ctx)
+        self.assertFalse(result["ok"])
+
+    def test_proposal_denies_execute_operation_type_duplicate(self):
+        """EXECUTE tools are rejected by the policy checker (singleton)."""
+        reg = self.get_registry()
+        checker = self.PolicyChecker(reg)
+        ctx = self.build_context(self.admin, self.wh_a)
+        with self.assertRaises(self.PolicyViolation):
+            checker.validate(ctx, "_test_exec", {"warehouse_id": str(self.wh_a.id)})
+
+    def test_proposal_no_side_effects(self):
+        """Proposal tools must NOT modify inventory records."""
+        from app.models import InventoryTransaction
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        tx_before = InventoryTransaction.objects.count()
+
+        for tool_name, args in [
+            ("prepare_requisition", {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 10}),
+            ("prepare_reservation", {"line_id": str(self.item.id), "warehouse_id": str(self.wh_a.id)}),
+            ("prepare_stock_issue", {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 10}),
+            ("prepare_stock_adjustment", {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 5}),
+            ("prepare_damage", {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 5}),
+        ]:
+            try:
+                reg.execute(tool_name, args, ctx)
+            except Exception:
+                pass
+
+        tx_after = InventoryTransaction.objects.count()
+        self.assertEqual(tx_before, tx_after,
+                         "Proposal tools must not create any inventory transactions.")
+
+    def test_proposal_all_json_serializable(self):
+        """All proposal tool results must be JSON-serializable."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        proposals = {
+            "prepare_requisition": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 10},
+            "prepare_stock_issue": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 10},
+            "prepare_stock_return": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 5},
+            "prepare_transfer": {
+                "source_warehouse_id": str(self.wh_a.id),
+                "destination_warehouse_id": str(self.wh_a2.id),
+                "lines": [{"item_id": str(self.item.id), "quantity": 10}],
+            },
+            "prepare_audit": {"warehouse_id": str(self.wh_a.id), "auditor_ids": [self.admin.id]},
+            "prepare_audit_adjustment": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "variance": -5},
+            "prepare_stock_adjustment": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 5},
+            "prepare_damage": {"item_id": str(self.item.id), "warehouse_id": str(self.wh_a.id), "quantity": 5},
+        }
+        for tool_name, args in proposals.items():
+            result = reg.execute(tool_name, args, ctx)
+            if result.get("ok"):
+                json.dumps(result)  # must not raise
+
+    def test_proposal_transfer_receipt_valid(self):
+        """prepare_transfer_receipt requires an existing transfer; returns 404-like error for invalid."""
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        result = reg.execute("prepare_transfer_receipt", {"transfer_id": str(self.wh_a.id)}, ctx)
+        self.assertFalse(result["ok"])
+
+    def test_proposal_prepare_reservation_valid(self):
+        """prepare_reservation returns a proposal for a valid requisition line."""
+        from app.models import Requisition, RequisitionLine
+        reg = self.get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        # Create a requisition with a line
+        req = Requisition.objects.create(
+            organization=self.org_a, number='REQ-001', warehouse=self.wh_a,
+            requester=self.admin, purpose='Restock', status='SUBMITTED'
+        )
+        line = RequisitionLine.objects.create(
+            requisition=req, item=self.item, requested_quantity=Decimal('50'), approved_quantity=Decimal('0')
+        )
+        result = reg.execute("prepare_reservation", {
+            "line_id": str(line.id), "warehouse_id": str(self.wh_a.id)
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertIn("expected_effect", data)
+        self.assertEqual(data["expected_effect"]["requisition_id"], str(req.id))
+        json.dumps(result)
+
+    # === Phase 2.3: Damage Tracking + Stock Level Aggregation tests ===
+
+    def test_damage_transaction_type_exists(self):
+        """InventoryTransaction.TYPES must include DAMAGE."""
+        from app.models import InventoryTransaction
+        types = [t for t, _ in InventoryTransaction.TYPES]
+        self.assertIn("DAMAGE", types)
+
+    def test_post_stock_transaction_damage(self):
+        """post_stock_transaction with operation=DAMAGE creates a DAMAGE transaction and updates balances."""
+        from app.models import InventoryTransaction, InventoryBalance
+        # First, add opening stock
+        post_stock_transaction(
+            user=self.admin, warehouse=self.wh_a, operation='OPENING',
+            item=self.item, quantity=100, location=self.loc_a,
+        )
+        # Now damage 20 units
+        tx = post_stock_transaction(
+            user=self.admin, warehouse=self.wh_a, operation='DAMAGE',
+            item=self.item, quantity=20, location=self.loc_a,
+        )
+        self.assertEqual(tx.transaction_type, 'DAMAGE')
+        self.assertEqual(tx.status, 'POSTED')
+        # Check AVAILABLE balance decreased
+        avail = InventoryBalance.objects.filter(
+            item=self.item, warehouse=self.wh_a, location=self.loc_a, inventory_status='AVAILABLE'
+        ).first()
+        self.assertEqual(float(avail.quantity), 80)
+        self.assertEqual(float(avail.available_quantity), 80)
+        # Check DAMAGED balance created
+        damaged = InventoryBalance.objects.filter(
+            item=self.item, warehouse=self.wh_a, location=self.loc_a, inventory_status='DAMAGED'
+        ).first()
+        self.assertIsNotNone(damaged)
+        self.assertEqual(float(damaged.quantity), 20)
+
+    def test_post_stock_transaction_damage_insufficient_stock(self):
+        """DAMAGE operation must check available stock and reject if insufficient."""
+        from app.models import InventoryTransaction
+        post_stock_transaction(
+            user=self.admin, warehouse=self.wh_a, operation='OPENING',
+            item=self.item, quantity=5, location=self.loc_a,
+        )
+        with self.assertRaises(ValueError):
+            post_stock_transaction(
+                user=self.admin, warehouse=self.wh_a, operation='DAMAGE',
+                item=self.item, quantity=50, location=self.loc_a,
+            )
+
+    def test_stock_balance_view_new_columns(self):
+        """StockBalanceView must return receipt, issued, opening, returned, damaged columns."""
+        from app.views import StockBalanceView
+        from unittest.mock import Mock
+        view = StockBalanceView()
+        request = Mock()
+        request.user = self.admin
+        request.query_params = {}
+        # Set up stock movements at self.loc_a (setUp already created 100 at location=None)
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='OPENING', item=self.item, quantity=50, location=self.loc_a)
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='RECEIPT', item=self.item, quantity=30, location=self.loc_a)
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='ISSUE', item=self.item, quantity=10, location=self.loc_a)
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='RETURN', item=self.item, quantity=5, location=self.loc_a)
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='DAMAGE', item=self.item, quantity=3, location=self.loc_a)
+
+        response = view.get(request)
+        self.assertEqual(response.status_code, 200)
+        data = response.data
+        self.assertGreater(len(data), 0)
+        # Check for the new columns in the first entry
+        self.assertIn('receipt', data[0])
+        self.assertIn('issued', data[0])
+        self.assertIn('opening', data[0])
+        self.assertIn('returned', data[0])
+        self.assertIn('damaged', data[0])
+        # Verify the values (find the entry for loc_a)
+        entry = next(d for d in data if d['sku'] == self.item.sku and d.get('location') == self.loc_a.code)
+        self.assertEqual(entry['opening'], '50')
+        self.assertEqual(entry['receipt'], '30')
+        self.assertEqual(entry['issued'], '10')
+        self.assertEqual(entry['returned'], '5')
+        self.assertEqual(entry['damaged'], '3')
+
+    def test_stock_balance_view_aggregation(self):
+        """StockBalanceView aggregates quantities across lots for same SKU/location/warehouse."""
+        from app.views import StockBalanceView
+        from unittest.mock import Mock
+        view = StockBalanceView()
+        request = Mock()
+        request.user = self.admin
+        request.query_params = {}
+        # Two receipts on different lots in same location/warehouse/item
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='OPENING', item=self.item, quantity=10, location=self.loc_a, lot_number='LOT1')
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='RECEIPT', item=self.item, quantity=20, location=self.loc_a, lot_number='LOT2')
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='RECEIPT', item=self.item, quantity=30, location=self.loc_a, lot_number='LOT3')
+
+        response = view.get(request)
+        self.assertEqual(response.status_code, 200)
+        data = response.data
+        entry = next(d for d in data if d['sku'] == self.item.sku and d.get('location') == self.loc_a.code)
+        # Opening: 10, Receipt: 50, On hand: 60
+        self.assertEqual(entry['opening'], '10')
+        self.assertEqual(entry['receipt'], '50')
+        self.assertEqual(entry['on_hand'], '60')
+
+    def test_ai_damage_tool_registered(self):
+        """prepare_damage tool must be registered."""
+        from app.agent.registry import get_registry
+        reg = get_registry()
+        tool_names = {t.name for t in reg.all()}
+        self.assertIn("prepare_damage", tool_names)
+
+    def test_ai_tool_get_current_stock_includes_damaged(self):
+        """get_current_stock must include damaged quantity."""
+        from app.agent.context import AgentContext
+        from app.agent.registry import get_registry
+        reg = get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='DAMAGE', item=self.item, quantity=10)
+        result = reg.execute("get_current_stock", {
+            "item_id": str(self.item.id),
+            "warehouse_id": str(self.wh_a.id),
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertIn("damaged", data)
+        self.assertEqual(data["damaged"], "10")
+        self.assertEqual(float(data["on_hand"]), 90)
+
+    def test_ai_tool_get_available_stock_includes_damaged(self):
+        """get_available_stock must include damaged quantity."""
+        from app.agent.registry import get_registry
+        reg = get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='DAMAGE', item=self.item, quantity=10)
+        result = reg.execute("get_available_stock", {
+            "item_id": str(self.item.id),
+            "warehouse_id": str(self.wh_a.id),
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertIn("damaged", data)
+        self.assertEqual(data["damaged"], "10")
+
+    def test_ai_prepare_damage_valid(self):
+        """prepare_damage returns a valid proposal payload."""
+        from app.agent.registry import get_registry
+        reg = get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='OPENING', item=self.item, quantity=100, location=self.loc_a)
+        result = reg.execute("prepare_damage", {
+            "item_id": str(self.item.id),
+            "warehouse_id": str(self.wh_a.id),
+            "quantity": 5,
+            "location_id": str(self.loc_a.id),
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertEqual(data["body"]["operation"], "DAMAGE")
+        self.assertEqual(data["body"]["quantity"], "5")
+        self.assertIn("expected_effect", data)
+        self.assertEqual(float(data["expected_effect"]["projected_available"]), 95)
+        json.dumps(result)
+
+    def test_ai_prepare_damage_exceeds_stock_warning(self):
+        """prepare_damage returns warning when damage exceeds available stock."""
+        from app.agent.registry import get_registry
+        reg = get_registry()
+        ctx = self.build_context(self.admin, self.wh_a)
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='OPENING', item=self.item, quantity=10, location=self.loc_a)
+        result = reg.execute("prepare_damage", {
+            "item_id": str(self.item.id),
+            "warehouse_id": str(self.wh_a.id),
+            "quantity": 50,
+            "location_id": str(self.loc_a.id),
+        }, ctx)
+        self.assertTrue(result["ok"])
+        data = result["result"]
+        self.assertTrue(len(data["warnings"]) > 0)
+
+    def test_ai_prepare_damage_requires_permission(self):
+        """Staff user (STOCK_VIEW only) cannot access prepare_damage."""
+        from app.agent.registry import get_registry
+        reg = get_registry()
+        ctx = self.build_context(self.staff, self.wh_a)
+        result = reg.execute("prepare_damage", {
+            "item_id": str(self.item.id),
+            "warehouse_id": str(self.wh_a.id),
+            "quantity": 5,
+            "location_id": str(self.loc_a.id),
+        }, ctx)
+        self.assertFalse(result["ok"])
+
+    def test_inventory_transaction_list_view(self):
+        """InventoryTransactionListView returns transactions with date/time/user, no aggregation."""
+        from app.views import InventoryTransactionListView
+        from unittest.mock import Mock
+        from app.models import InventoryTransaction
+        # setUp already created an OPENING transaction; add another
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='RECEIPT',
+                               item=self.item, quantity=50, location=self.loc_a)
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='DAMAGE',
+                               item=self.item, quantity=10, location=self.loc_a)
+
+        view = InventoryTransactionListView()
+        request = Mock()
+        request.user = self.admin
+        request.query_params = {}
+
+        response = view.get(request)
+        self.assertEqual(response.status_code, 200)
+        data = response.data
+        # Should show each transaction-line separately (no aggregation)
+        types = [d['transaction_type'] for d in data if d['transaction_type'] == 'DAMAGE']
+        self.assertEqual(len(types), 1)
+        # Each entry must have date/time and user
+        for entry in data:
+            self.assertIn('posted_at', entry)
+            self.assertIn('performed_by', entry)
+            self.assertIn('transaction_number', entry)
+            self.assertIn('warehouse', entry)
+        # The DAMAGE entry should show user and quantity
+        damage_entry = next(d for d in data if d['transaction_type'] == 'DAMAGE')
+        self.assertEqual(damage_entry['performed_by'], 'agent_admin')
+        self.assertEqual(damage_entry['quantity'], '10')
+
+    def test_inventory_transaction_list_view_no_aggregation(self):
+        """Two receipts of same SKU in same location/warehouse appear as separate rows."""
+        from app.views import InventoryTransactionListView
+        from unittest.mock import Mock
+        view = InventoryTransactionListView()
+        request = Mock()
+        request.user = self.admin
+        request.query_params = {}
+
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='RECEIPT',
+                               item=self.item, quantity=10, location=self.loc_a, lot_number='LOT1')
+        post_stock_transaction(user=self.admin, warehouse=self.wh_a, operation='RECEIPT',
+                               item=self.item, quantity=20, location=self.loc_a, lot_number='LOT2')
+
+        response = view.get(request)
+        self.assertEqual(response.status_code, 200)
+        data = response.data
+        receipt_entries = [d for d in data if d['transaction_type'] == 'RECEIPT' and d['lot_number'] in ('LOT1', 'LOT2')]
+        self.assertEqual(len(receipt_entries), 2)
+        quantities = {d['quantity'] for d in receipt_entries}
+        self.assertEqual(quantities, {'10', '20'})

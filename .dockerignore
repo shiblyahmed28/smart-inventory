@@ -1,0 +1,10 @@
+node_modules
+frontend/node_modules
+dist
+.git
+.gitignore
+*.pyc
+__pycache__
+*.log
+db.sqlite3
+celerybeat-schedule

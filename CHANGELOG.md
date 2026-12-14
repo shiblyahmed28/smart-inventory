@@ -269,3 +269,39 @@ Built the conversational inventory assistant on the AI-1 secure boundary (no cor
 - **Requisition Issue button**: After an approver approves a requisition, the "Issue" button becomes available. Clicking it calls `POST /api/requisitions/{id}/issue/` which issues items against the requisition lines and updates the requisition status (COMPLETED or PARTIALLY_ISSUED).
 - **Bulk Label Sheet**: `/api/labels/bulk/` renders all barcode images on a single printable HTML page (3 per row) with item name and SKU. Accessible via the "Print all" option in the Barcodes page, which returns a `label_sheet_url`.
 - **Full regression: 272/272 tests pass.**
+
+### AI Stage 2 Phase 2.4 — AI Action Proposals (PASSED)
+- **Added `AIActionProposal` model** (`backend/app/models.py`): UUID `proposal_id`, `action_type`, `tool_name`, `endpoint`, `proposal` (JSON), `expected_impact`, `warnings`, `blocking_errors`, `validation_status`, `status`, `confirmation_required`, `reviewed_by`, `reviewed_at`, `confirmation_token`. Includes `can_confirm()`, `confirm()`, `reject()` methods. Migration `0017_ai_action_proposal.py`.
+- **Extended orchestrator** (`backend/app/agent/orchestrator.py`): PROPOSE tools now executed and persisted as `AIActionProposal` records. `_process_tool_calls` returns `proposal_id` in results. System prompt updated for action proposal workflow.
+- **Added proposal API endpoints** (`backend/app/agent/views.py`):
+  - `GET /api/agent/proposals/` — list proposals (org-scoped, filterable by status and action_type)
+  - `GET /api/agent/proposals/<pk>/` — retrieve proposal (cross-org → 404)
+  - `POST /api/agent/proposals/<pk>/confirm/` — confirm pending proposal
+- **Updated Phase 2.3 test** `test_proposal_tool_not_called` → `test_proposal_tool_executed_creates_proposal` (PROPOSE tools now execute and persist).
+- **Tests: 51 total in `tests_phase23.py`** (21 Phase 2.3 + 17 Phase 2.4 + 13 inherited) — all PASS.
+
+### AI Stage 2 Phase 2.5 — Proposal Execution (PASSED)
+- **Added proposal execution service** (`backend/app/services.py`): `execute_ai_proposal()` performs 12 re-validation checks before delegating to existing inventory services (`post_stock_transaction`, `reserve_requisition_line`, `Requisition` workflow). All execution is atomic — success or rollback, never half-applied.
+- **Extended `AIActionProposal` model** (`backend/app/models.py`): Added `STATUS_EXECUTED`, `executed_at`, `executed_by`, `execution_result`, `execution_error`, `idempotent_key` fields + `is_expired()`, `can_execute()`, `mark_executed()`, `confirm_for_execution()` methods. Migration `0018_phase25_proposal_execution.py` created and applied.
+- **Fixed proposal view routing** (`backend/app/agent/views.py`): Both `/confirm/` and `/execute/` URLs used the same `post` method — refactored to dispatch by URL path (`_confirm_proposal` vs `_execute_proposal`).
+- **Added `POST /api/agent/proposals/<pk>/execute/` endpoint**: Re-validates authorization, org/warehouse scope, stock levels, idempotency, and confirmation token before executing through the existing inventory service.
+- **Verification**: 35 tests in `tests_phase25_verify.py` covering all 13 required scenarios + 6 security attempts. Full regression: 1113/1113 pass.
+
+### AI Stage 2 Phase 2.6 — Agent UI Integration (PASSED)
+- **Added `AIAssistantPanel` component** (`frontend/src/ai_agent/AIAssistantPanel.jsx`): Full conversation UI with message input, loading/error/retry states, tool progress indication, structured result cards, action proposal cards with confirm/cancel, execution receipt display, permission-denied state, warehouse context selector, and English/Bangla i18n.
+- **Updated `main.jsx`**: Added `ai_assistant` nav entry with nav key `['ai_assistant', 'AI Assistant', '🤖']`, page case `'ai_assistant'`, and i18n labels for both languages.
+- **Added CSS styles** (`frontend/src/styles.css`): Agent conversation UI classes (`.agent-page`, `.agent-conversation`, `.user-msg`, `.assistant-msg`, `.tool-call-card`, `.proposal-card`, `.receipt-card`).
+- **Added API integration tests** (`backend/app/tests_phase25_verify.py`): `Stage2Phase2_5APIIntegrationTests` with 9 tests covering chat endpoint, proposal list/retrieve/confirm/execute, filters, and cross-org isolation.
+- **Added component tests** (`frontend/src/ai_agent/AIAssistantPanel.test.jsx`): 11 tests covering rendering, empty state, sending messages, loading state, error state, retry, warehouse selector, accessibility, and suggestions.
+- Full regression: 1131 backend tests + 34 frontend tests ALL PASS.
+
+### AI Stage 2 Phase 2.7 — Intelligence Integration (PASSED)
+- **Added 3 new READ tools** to `backend/app/agent/registry.py`:
+  - `get_stockout_predictions` — wraps `predict_stockout_risk()`; returns risk level (HIGH/MEDIUM/LOW/UNKNOWN) and data-sufficiency confidence
+  - `get_cycle_count_priority` — wraps `cycle_count_priority()`; returns ranked items for physical counting
+  - `get_audit_insights` — wraps `anomaly_audit_insight()`; returns neutral management insights
+- **Updated `RESULT_TYPE_MAP`** in `orchestrator.py`: Added `get_stockout_predictions → FORECAST`, `get_cycle_count_priority → SUMMARY`, `get_audit_insights → SUMMARY`
+- **Updated system prompt** (`orchestrator.py`): Added rule #13 guiding intelligence tool usage — distinguish recommendations from facts, forecasts from actuals, anomalies from accusations
+- **Enhanced frontend** (`AIAssistantPanel.jsx`): Added `IntelligenceResultCard` with specialized rendering for forecast/reorder/anomaly/report results; added `RECOMMENDATION` color label and Bangla translation; added intelligence suggestion buttons to empty state
+- **Added 30 verification tests** (`tests_phase27_verify.py`): Tool registration, READ-only enforcement, label correctness, no fabricated confidence, read-only verification, cross-org scope rejection, orchestrator synthesis integration, RBAC enforcement
+- Full regression: 1196 backend tests + 34 frontend tests ALL PASS.

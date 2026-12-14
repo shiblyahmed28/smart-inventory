@@ -2,6 +2,7 @@ import csv
 import hashlib
 import io
 import json
+from django.apps import apps
 from django.core.cache import cache
 from datetime import date, timedelta
 from decimal import Decimal
@@ -38,6 +39,16 @@ from .services import (
     check_login_rate_limit, reset_login_rate_limit, check_account_lockout,
     resolve_public_ip, geolocate_ip,
 )
+
+
+def _fmt_qty(val) -> str:
+    """Format a Decimal/numeric value without trailing zeros."""
+    if val is None:
+        return "0"
+    d = Decimal(str(val))
+    if d == d.to_integral_value():
+        return str(d.to_integral_value())
+    return str(d.normalize())
 
 
 class AuthenticatedMixin:
@@ -658,6 +669,56 @@ class StockView(AuthenticatedMixin, APIView):
         return Response(InventoryTransactionSerializer(tx).data, status=201)
 
 
+class InventoryTransactionListView(AuthenticatedMixin, APIView):
+    """List inventory transactions with line details, date/time, and user.
+
+    Each transaction is returned as a separate row — no aggregation.
+    """
+    def get(self, request):
+        org = org_for(request.user)
+        whs = accessible_warehouses(request.user)
+        qs = InventoryTransaction.objects.filter(
+            organization=org, warehouse__in=whs
+        ).select_related('warehouse', 'performed_by', 'party').order_by('-posted_at', '-created_at')
+        status_filter = request.query_params.get('status')
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        type_filter = request.query_params.get('transaction_type')
+        if type_filter:
+            qs = qs.filter(transaction_type=type_filter)
+        wh_filter = request.query_params.get('warehouse_id')
+        if wh_filter:
+            qs = qs.filter(warehouse_id=wh_filter)
+        limit = min(int(request.query_params.get('limit', 500)), 1000)
+        data = []
+        for tx in qs[:limit]:
+            for line in tx.lines.select_related('item', 'lot', 'location').all():
+                data.append({
+                    'transaction_id': str(tx.id),
+                    'transaction_number': tx.number,
+                    'transaction_type': tx.transaction_type,
+                    'status': tx.status,
+                    'warehouse': tx.warehouse.code,
+                    'warehouse_name': tx.warehouse.name_en,
+                    'warehouse_id': str(tx.warehouse.id),
+                    'performed_by': tx.performed_by.username if tx.performed_by else None,
+                    'performed_by_id': str(tx.performed_by.id) if tx.performed_by else None,
+                    'posted_at': tx.posted_at.isoformat() if tx.posted_at else None,
+                    'created_at': tx.created_at.isoformat(),
+                    'item_id': str(line.item.id),
+                    'item_sku': line.item.sku,
+                    'item_name': line.item.name_en,
+                    'quantity': _fmt_qty(line.quantity),
+                    'unit_cost': _fmt_qty(line.unit_cost),
+                    'total_cost': _fmt_qty(line.total_cost),
+                    'lot_number': line.lot.lot_number if line.lot else None,
+                    'location': line.location.code if line.location else None,
+                    'location_name': line.location.name_en if line.location else None,
+                    'note': tx.note_en,
+                })
+        return Response(data)
+
+
 class IdentifierView(AuthenticatedMixin, APIView):
     def get(self, request):
         qs = InventoryIdentifier.objects.filter(organization=org_for(request.user), is_active=True)
@@ -915,38 +976,112 @@ class BulkLabelSheetView(AuthenticatedMixin, APIView):
 
 
 class StockBalanceView(AuthenticatedMixin, APIView):
-    """List current on-hand stock balances per item per warehouse."""
+    """List current on-hand stock balances per item per warehouse.
+
+    Balances are aggregated by warehouse + item + location, summing quantities across lots.
+    Five transaction-type columns (Receipt, Issued, Opening stock, Returned, Damaged) are
+    computed from posted transaction history.
+    """
     def get(self, request):
+        from django.db.models import Sum, Q
+        from .models import InventoryBalance, InventoryTransactionLine
+
         org = org_for(request.user)
-        qs = InventoryBalance.objects.filter(
-            organization=org, warehouse__in=accessible_warehouses(request.user)
-        ).select_related('warehouse', 'item', 'item__item_type', 'item__category', 'location', 'lot').order_by('warehouse', 'item__sku')
+        whs = accessible_warehouses(request.user)
         item_filter = request.query_params.get('item_id')
         wh_filter = request.query_params.get('warehouse_id')
+
+        # --- Aggregate balances by (warehouse, item, location) ---
+        balance_qs = InventoryBalance.objects.filter(
+            organization=org, warehouse__in=whs
+        )
         if item_filter:
-            qs = qs.filter(item_id=item_filter)
+            balance_qs = balance_qs.filter(item_id=item_filter)
         if wh_filter:
-            qs = qs.filter(warehouse_id=wh_filter)
+            balance_qs = balance_qs.filter(warehouse_id=wh_filter)
+
+        balances_by_key = {}
+        for b in balance_qs.iterator():
+            key = (str(b.warehouse.id), str(b.item.id), str(b.location_id) if b.location_id else '')
+            if key not in balances_by_key:
+                balances_by_key[key] = {
+                    'warehouse': b.warehouse,
+                    'item': b.item,
+                    'location': b.location,
+                    'quantity': Decimal('0'),
+                    'reserved_quantity': Decimal('0'),
+                    'available_quantity': Decimal('0'),
+                    'damaged_quantity': Decimal('0'),
+                    'unit_cost': Decimal('0'),
+                }
+            agg = balances_by_key[key]
+            if b.inventory_status == 'DAMAGED':
+                agg['damaged_quantity'] += b.quantity
+            else:
+                agg['quantity'] += b.quantity
+                agg['reserved_quantity'] += b.reserved_quantity
+                agg['available_quantity'] += b.available_quantity
+            if b.unit_cost:
+                agg['unit_cost'] = b.unit_cost
+
+        # --- Transaction-type aggregates ---
+        tx_line_kws = dict(
+            transaction__organization=org,
+            transaction__warehouse__in=whs,
+            transaction__status='POSTED',
+        )
+        if item_filter:
+            tx_line_kws['item_id'] = item_filter
+        if wh_filter:
+            tx_line_kws['transaction__warehouse_id'] = wh_filter
+
+        tx_type_cols = {
+            'RECEIPT': 'receipt',
+            'ISSUE': 'issued',
+            'OPENING': 'opening',
+            'RETURN': 'returned',
+            'DAMAGE': 'damaged',
+        }
+        tx_aggs = {}
+        for tx_type, col in tx_type_cols.items():
+            agg_qs = InventoryTransactionLine.objects.filter(
+                **tx_line_kws, transaction__transaction_type=tx_type
+            ).values('transaction__warehouse_id', 'item_id', 'location_id')
+            agg_qs = agg_qs.annotate(total=Sum('quantity'))
+            for row in agg_qs:
+                tkey = (str(row['transaction__warehouse_id']),
+                        str(row['item_id']),
+                        str(row['location_id']) if row['location_id'] else '')
+                if tkey not in tx_aggs:
+                    tx_aggs[tkey] = {}
+                tx_aggs[tkey][col] = row['total'] or Decimal('0')
+
         data = []
-        for b in qs[:500]:
+        for key, agg in balances_by_key.items():
+            tx = tx_aggs.get(key, {})
+            w = agg['warehouse']; it = agg['item']; loc = agg['location']
             data.append({
-                'warehouse': b.warehouse.code,
-                'warehouse_id': str(b.warehouse.id),
-                'warehouse_name': b.warehouse.name_en,
-                'item_id': str(b.item.id),
-                'sku': b.item.sku,
-                'name': b.item.name_en,
-                'category': b.item.category.name_en if b.item.category else None,
-                'tracking_mode': b.item.item_type.tracking_mode if b.item.item_type else None,
-                'location': b.location.code if b.location else None,
-                'lot': b.lot.lot_number if b.lot else None,
-                'status': b.inventory_status,
-                'on_hand': str(b.quantity),
-                'reserved': str(b.reserved_quantity),
-                'available': str(b.available_quantity),
-                'unit_cost': str(b.unit_cost),
+                'warehouse': w.code,
+                'warehouse_id': str(w.id),
+                'warehouse_name': w.name_en,
+                'item_id': str(it.id),
+                'sku': it.sku,
+                'name': it.name_en,
+                'category': it.category.name_en if it.category else None,
+                'tracking_mode': it.item_type.tracking_mode if it.item_type else None,
+                'location': loc.code if loc else None,
+                'on_hand': _fmt_qty(agg['quantity']),
+                'reserved': _fmt_qty(agg['reserved_quantity']),
+                'available': _fmt_qty(agg['available_quantity']),
+                'damaged': _fmt_qty(agg['damaged_quantity']),
+                'receipt': _fmt_qty(tx.get('receipt', Decimal('0'))),
+                'issued': _fmt_qty(tx.get('issued', Decimal('0'))),
+                'opening': _fmt_qty(tx.get('opening', Decimal('0'))),
+                'returned': _fmt_qty(tx.get('returned', Decimal('0'))),
+                'unit_cost': _fmt_qty(agg['unit_cost']),
             })
-        return Response(data)
+        data.sort(key=lambda x: (x['warehouse'], x['sku'], x.get('location') or ''))
+        return Response(data[:500])
 
 
 class DSearchView(AuthenticatedMixin, APIView):
@@ -2259,6 +2394,39 @@ class SensitiveSettingView(AuthenticatedMixin, APIView):
                 entry['value'] = s.value_json
             result.append(entry)
         return Response(result)
+
+
+class ResetDatabaseView(AuthenticatedMixin, APIView):
+    def post(self, request):
+        if not is_super_admin(request.user):
+            return Response({'detail': 'Only super admins can reset the database.'}, status=403)
+        org = org_for(request.user)
+        keep_models = {
+            'users.User', 'users.UserProfile', 'users.Group', 'users.Permission',
+            'contenttypes.ContentType', 'auth.User', 'sessions.Session',
+            'admin.LogEntry', 'django_cel.Task', 'django_cel.Worker',
+        }
+        protected_codes = {'SUPER_ADMIN', 'STORE_IN_CHARGE', 'STORE_APPROVER', 'STORE_WORKER', 'MANAGER'}
+        deleted_counts = {}
+        app_models = apps.get_app_config('app').get_models()
+        model_order = sorted(app_models, key=lambda m: m._meta.label, reverse=True)
+        with transaction.atomic():
+            for model in model_order:
+                label = model._meta.label
+                if label in keep_models or label == 'app.Organization' or label == 'app.OrganizationBranding' or label == 'app.OrganizationMembership' or label == 'app.PermissionDef' or label == 'app.Role' or label == 'app.RolePermission' or label == 'app.Warehouse' or label == 'app.Location' or label == 'app.RoleWarehouseScope' or label == 'app.UserRoleAssignment' or label == 'app.UserProfile' or label == 'app.SystemSetting' or label == 'app.EmailConfiguration':
+                    continue
+                if hasattr(model, 'organization'):
+                    count = model.objects.filter(organization=org).count()
+                    model.objects.filter(organization=org).delete()
+                else:
+                    count = model.objects.count()
+                    model.objects.all().delete()
+                if count:
+                    deleted_counts[label] = count
+            Role.objects.filter(organization=org).exclude(code__in=protected_codes).delete()
+        audit(request.user, 'RESET_DATABASE', 'Organization', org.id, request=request,
+              after={'deleted_counts': deleted_counts})
+        return Response({'ok': True, 'message': f'Database reset for organization {org.name_en}. Deleted {deleted_counts}. Users, roles, permissions, warehouses, and settings preserved.'})
 
 
 class WarehouseTaskView(AuthenticatedMixin, APIView):

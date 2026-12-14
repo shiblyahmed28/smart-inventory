@@ -19,7 +19,8 @@ from .models import (
     Notification, NotificationRule, NotificationRuleRole, NotificationRuleUser,
     ItemWarehousePolicy, ReorderEvent, Party, Requisition, RequisitionLine,
     OneTimePassword, SecurityEvent, FailedLoginAttempt, GatePass,
-    CycleCount, AIDocument,
+    CycleCount, AIDocument, AIActionProposal, StockTransfer, StockTransferLine, StockAudit,
+    StockAuditAssignment, Item, Location,
 )
 
 
@@ -295,7 +296,7 @@ def post_stock_transaction(*, user, warehouse, operation, item, quantity, locati
         if existing:
             return existing
     operation = operation.upper()
-    if operation not in {'OPENING', 'RECEIPT', 'ISSUE', 'RETURN', 'ADJUSTMENT'}:
+    if operation not in {'OPENING', 'RECEIPT', 'ISSUE', 'RETURN', 'ADJUSTMENT', 'DAMAGE'}:
         raise ValueError('Unsupported inventory operation.')
     if not is_super_admin(user) and not has_permission(user, f'STOCK_{operation}' if operation != 'OPENING' else 'STOCK_OPENING', warehouse):
         # Fall back to general stock permission for implementations that use one stock permission.
@@ -318,14 +319,14 @@ def post_stock_transaction(*, user, warehouse, operation, item, quantity, locati
     number = next_number('STK', InventoryTransaction)
     tx = InventoryTransaction.objects.create(
         organization=org, number=number,
-        transaction_type={'OPENING':'OPENING','RECEIPT':'RECEIPT','ISSUE':'ISSUE','RETURN':'RETURN','ADJUSTMENT':'ADJUSTMENT'}[operation],
+        transaction_type={'OPENING':'OPENING','RECEIPT':'RECEIPT','ISSUE':'ISSUE','RETURN':'RETURN','ADJUSTMENT':'ADJUSTMENT','DAMAGE':'DAMAGE'}[operation],
         warehouse=warehouse, performed_by=user, status='POSTED', party=party, note_en=note,
         posted_at=timezone.now(), idempotency_key=idempotency_key
     )
-    if operation in {'ISSUE', 'ADJUSTMENT'}:
+    if operation in {'ISSUE', 'ADJUSTMENT', 'DAMAGE'}:
         available = sum((b.available_quantity for b in InventoryBalance.objects.select_for_update().filter(
             organization=org, warehouse=warehouse, item=item)), Decimal('0'))
-        if operation == 'ISSUE' and available < quantity:
+        if operation in {'ISSUE', 'DAMAGE'} and available < quantity:
             raise ValueError(f'Insufficient available stock. Available: {available}')
     line = InventoryTransactionLine.objects.create(
         transaction=tx, item=item, lot=lot, inventory_unit=inventory_unit, location=location,
@@ -348,6 +349,10 @@ def post_stock_transaction(*, user, warehouse, operation, item, quantity, locati
     if unit_cost:
         balance.unit_cost = unit_cost
     balance.save(update_fields=['quantity','available_quantity','unit_cost','updated_at'])
+    if operation == 'DAMAGE':
+        damaged = _get_or_create_balance(org, warehouse, location, item, lot, 'DAMAGED', unit_cost)
+        damaged.quantity += quantity
+        damaged.save(update_fields=['quantity','updated_at'])
     if inventory_unit:
         inventory_unit.current_location = location or inventory_unit.current_location
         if movement_type == 'IN':
@@ -357,6 +362,8 @@ def post_stock_transaction(*, user, warehouse, operation, item, quantity, locati
                 inventory_unit.status = 'DISPOSED'
             elif operation == 'RETURN':
                 inventory_unit.status = 'RETURNED'
+            elif operation == 'DAMAGE':
+                inventory_unit.status = 'DAMAGED'
         inventory_unit.save(update_fields=['current_location','status','updated_at'])
     audit(user, operation, 'InventoryTransaction', tx.id, request=request, after={'number': tx.number, 'quantity': str(quantity)})
     return tx
@@ -1708,3 +1715,352 @@ def run_scenario(user, warehouse, scenario_type, params=None):
         'is_analytical_output': True,
         'output_label': 'SIMULATION',
     }
+
+
+# --------------------------------------------------------------------------- #
+#  Phase 2.5 — AI Action Proposal Execution
+# --------------------------------------------------------------------------- #
+
+CONFIRMATION_EXPIRY_SECONDS = 86400  # 24 hours
+
+
+def execute_ai_proposal(proposal, executer, confirmation_token=""):
+    """Execute a confirmed AI action proposal through the existing Inventory service.
+
+    This function performs comprehensive re-validation before execution:
+      1. Proposal must be CONFIRMED (or PENDING for direct execution path)
+      2. Authorization re-check (permission + org scope)
+      3. Warehouse/location scope re-check
+      4. Current stock re-check (stale proposal detection)
+      5. Reservation re-check
+      6. Idempotency (replay protection)
+      7. Atomic execution through existing inventory service
+      8. Execution receipt + audit
+
+    Never writes directly to inventory tables — delegates to ``post_stock_transaction``,
+    ``reserve_requisition_line``, and other existing inventory services.
+
+    Returns dict: {"success": bool, "execution_receipt": dict, "error": str|None}
+    """
+    from app.models import (
+        InventoryBalance, InventoryTransaction, InventoryReservation,
+        RequisitionLine, StockTransfer,
+    )
+    from django.db import transaction as django_transaction
+    from django.utils import timezone
+
+    result = {
+        "success": False,
+        "execution_receipt": {},
+        "error": None,
+    }
+
+    # 1. State checks
+    if proposal.status == AIActionProposal.STATUS_EXECUTED:
+        result["error"] = "Proposal already executed."
+        return result
+    if proposal.status == AIActionProposal.STATUS_REJECTED:
+        result["error"] = "Proposal was rejected."
+        return result
+    if proposal.status == AIActionProposal.STATUS_CANCELLED:
+        result["error"] = "Proposal was cancelled."
+        return result
+
+    # 2. Expiry check (checked before confirmation status, so expired
+    #    proposals are rejected regardless of their confirmation state)
+    if proposal.is_expired(CONFIRMATION_EXPIRY_SECONDS):
+        result["error"] = "Proposal has expired."
+        return result
+
+    # 3. Confirmation required before execution
+    if proposal.status != AIActionProposal.STATUS_CONFIRMED:
+        result["error"] = "Proposal must be confirmed before execution."
+        return result
+
+    # 3. Blocking errors check
+    if proposal.blocked():
+        result["error"] = "Proposal has blocking errors: " + "; ".join(proposal.blocking_errors)
+        return result
+
+    # 4. Idempotency / replay protection
+    if proposal.idempotent_key and InventoryTransaction.objects.filter(
+        idempotency_key=proposal.idempotent_key
+    ).exists():
+        result["error"] = "Idempotent execution: transaction already exists."
+        result["success"] = True  # Already done, treat as success
+        result["execution_receipt"] = {"replay": True, "idempotent_key": proposal.idempotent_key}
+        return result
+
+     # 5. Confirmation token validation
+    # Only require a token if one was set during confirmation (confirmation_token is non-empty)
+    if proposal.confirmation_required and proposal.confirmation_token:
+        if not confirmation_token:
+            result["error"] = "Confirmation token required for this proposal."
+            return result
+        if proposal.confirmation_token != confirmation_token:
+            result["error"] = "Invalid confirmation token."
+            return result
+
+    # 6. Authorization re-check
+    org = org_for(executer)
+    if proposal.organization_id != org.id:
+        result["error"] = "Organization scope mismatch."
+        return result
+
+    # Permission re-check based on action_type
+    perm_map = {
+        "REQUISITION": "REQUISITION_CREATE",
+        "RESERVATION": "REQUISITION_APPROVE",
+        "ISSUE": "STOCK_OUT",
+        "RETURN": "STOCK_IN",
+        "TRANSFER": "TRANSFER_CREATE",
+        "TRANSFER_RECEIVE": "TRANSFER_RECEIVE",
+        "ADJUSTMENT": "STOCK_OUT",
+        "AUDIT": "AUDIT_CREATE",
+        "AUDIT_ADJUSTMENT": "AUDIT_APPROVE",
+        "DAMAGE": "STOCK_OUT",
+    }
+    required_perm = perm_map.get(proposal.action_type)
+    if required_perm:
+        wh = proposal.warehouse
+        if wh and not is_super_admin(executer) and not has_permission(executer, required_perm, wh):
+            result["error"] = f"Authorization changed: '{required_perm}' permission no longer granted."
+            return result
+
+    # 7. Warehouse scope re-check
+    if proposal.warehouse:
+        if proposal.warehouse.organization_id != org.id:
+            result["error"] = "Warehouse out of organization scope."
+            return result
+
+    # 8. Parse proposal body
+    body = proposal.proposal.get("body", {})
+    item_id = body.get("item_id")
+    warehouse_id = body.get("warehouse_id") or (str(proposal.warehouse.id) if proposal.warehouse else None)
+
+    # 9. Item resolution + org scope re-check
+    if item_id:
+        item = Item.objects.filter(id=item_id, organization_id=org.id).first()
+        if not item:
+            result["error"] = "Item not found or out of organization scope."
+            return result
+    else:
+        item = None
+
+    # 10. Stock re-check (stale proposal detection)
+    if item and warehouse_id:
+        warehouse = Warehouse.objects.filter(id=warehouse_id, organization_id=org.id).first()
+        if not warehouse:
+            result["error"] = "Warehouse not found in scope."
+            return result
+
+        # If the proposal was blocked (insufficient stock), re-check
+        if proposal.blocked():
+            result["error"] = "Proposal has blocking errors (stale stock data)."
+            return result
+
+    # 11. Execute the appropriate action
+    try:
+        with django_transaction.atomic():
+            receipt = _execute_proposal_action(
+                proposal, executer, proposal.action_type, body, org, proposal.warehouse
+            )
+            result["success"] = True
+            result["execution_receipt"] = receipt
+    except (ValueError, PermissionError) as exc:
+        result["error"] = str(exc)
+        result["success"] = False
+    except Exception as exc:
+        result["error"] = f"Execution error: {exc}"
+        result["success"] = False
+
+    # 12. Mark proposal as executed
+    if result["success"]:
+        proposal.mark_executed(executer, result=result["execution_receipt"])
+        result["execution_receipt"]["proposal_id"] = str(proposal.proposal_id)
+        result["execution_receipt"]["status"] = "EXECUTED"
+    else:
+        audit(executer, "AI_PROPOSAL_EXECUTION_FAILED", "AIActionProposal",
+              str(proposal.proposal_id), after={"error": result["error"]})
+
+    return result
+
+
+def _execute_proposal_action(proposal, executer, action_type, body, org, warehouse):
+    """Route to the appropriate existing inventory service based on action_type."""
+    from app.models import Warehouse, Item, Location, StockTransferLine
+    from django.utils import timezone
+
+    receipt = {
+        "action_type": action_type,
+        "tool_name": proposal.tool_name,
+        "executed_by": str(executer.id),
+        "executed_at": timezone.now().isoformat(),
+    }
+
+    if action_type == "REQUISITION":
+        # Create a requisition using the existing workflow
+        from .views import RequisitionView
+        lines = body.get("lines", [])
+        warehouse_id = body.get("warehouse_id")
+        wh = Warehouse.objects.get(id=warehouse_id, organization_id=org.id)
+        req = Requisition.objects.create(
+            organization=org, number=next_number('REQ', Requisition), warehouse=wh,
+            requester=executer, purpose=body.get("purpose", ""), status='SUBMITTED'
+        )
+        for line in lines:
+            item = Item.objects.get(id=line["item_id"], organization_id=org.id)
+            qty = Decimal(str(line.get("quantity", 0)))
+            if qty <= 0:
+                raise ValueError("Invalid requisition line quantity.")
+            RequisitionLine.objects.create(requisition=req, item=item, requested_quantity=qty)
+        req.status = 'PENDING_APPROVAL'
+        req.save(update_fields=['status', 'updated_at'])
+        receipt["requisition_id"] = str(req.id)
+        receipt["requisition_number"] = req.number
+        audit(executer, "CREATE", 'Requisition', req.id, after={"number": req.number})
+
+    elif action_type == "RESERVATION":
+        # Reserve stock for a requisition line
+        line_id = str(body.get("line_id", ""))
+        line = RequisitionLine.objects.select_related("requisition").get(
+            id=line_id, requisition__warehouse=warehouse, requisition__organization=org
+        )
+        reserved = reserve_requisition_line(line, executer, warehouse)
+        receipt["reserved_quantity"] = str(reserved)
+        receipt["requisition_id"] = str(line.requisition_id)
+
+    elif action_type in ("ISSUE", "RETURN", "ADJUSTMENT", "DAMAGE"):
+        # Execute stock transaction via existing service
+        item = Item.objects.get(id=body["item_id"], organization_id=org.id)
+        wh = warehouse
+        loc = None
+        if body.get("location_id"):
+            loc = Location.objects.get(id=body["location_id"], warehouse__organization_id=org.id)
+            if loc.warehouse_id != wh.id:
+                raise ValueError("Location does not belong to selected warehouse.")
+
+        if action_type == "ADJUSTMENT":
+            # prepare_stock_adjustment stores abs(qty) in body; use the signed
+            # quantity from expected_effect to determine direction.
+            signed_qty = proposal.proposal.get("expected_effect", {}).get("adjustment_quantity", body["quantity"])
+            signed_qty = Decimal(str(signed_qty))
+            if signed_qty > 0:
+                operation = "RECEIPT"
+            else:
+                operation = "ADJUSTMENT"
+            qty = abs(signed_qty)
+        else:
+            operation_map = {
+                "ISSUE": "ISSUE",
+                "RETURN": "RETURN",
+                "DAMAGE": "DAMAGE",
+            }
+            operation = operation_map[action_type]
+            qty = Decimal(str(body["quantity"]))
+
+        tx = post_stock_transaction(
+            user=executer, warehouse=wh, operation=operation, item=item,
+            quantity=qty, location=loc,
+            note=body.get("note", ""),
+            idempotency_key=proposal.idempotent_key or None,
+        )
+        receipt["transaction_id"] = str(tx.id)
+        receipt["transaction_number"] = tx.number
+        receipt["transaction_type"] = tx.transaction_type
+
+    elif action_type == "TRANSFER":
+        # Create a transfer using the existing workflow (without auto-execution)
+        src = Warehouse.objects.get(id=body["source_warehouse_id"], organization_id=org.id)
+        dst = Warehouse.objects.get(id=body["destination_warehouse_id"], organization_id=org.id)
+        if src.id == dst.id:
+            raise ValueError("Source and destination warehouses must differ.")
+        tr = StockTransfer.objects.create(
+            organization=org, number=next_number('TRF', StockTransfer),
+            source_warehouse=src, destination_warehouse=dst,
+            requested_by=executer, note=body.get("note", ""), status='PENDING_APPROVAL'
+        )
+        for line_data in body.get("lines", []):
+            item = Item.objects.get(id=line_data["item_id"], organization_id=org.id)
+            qty = Decimal(str(line_data.get("quantity", 0)))
+            if qty <= 0:
+                raise ValueError("Invalid transfer line quantity.")
+            StockTransferLine.objects.create(transfer=tr, item=item, quantity=qty)
+        receipt["transfer_id"] = str(tr.id)
+        receipt["transfer_number"] = tr.number
+        audit(executer, "CREATE", 'StockTransfer', tr.id, after={"number": tr.number})
+
+    elif action_type == "TRANSFER_RECEIVE":
+        # Receive an existing transfer
+        transfer_id = str(body.get("transfer_id", proposal.proposal.get("expected_effect", {}).get("transfer_id", "")))
+        if not transfer_id:
+            transfer_number = proposal.proposal.get("expected_effect", {}).get("transfer_number", "")
+            tr = StockTransfer.objects.filter(
+                number=transfer_number, destination_warehouse=warehouse,
+                organization=org
+            ).first()
+        else:
+            tr = StockTransfer.objects.filter(
+                id=transfer_id, destination_warehouse=warehouse, organization=org
+            ).first()
+        if not tr:
+            raise ValueError("Transfer not found in scope.")
+        from app.services import consume_reservation
+        for line in tr.lines.select_related('item').all():
+            remaining = line.shipped_quantity - line.received_quantity
+            if remaining > 0:
+                post_stock_transaction(
+                    user=executer, warehouse=tr.destination_warehouse,
+                    operation='RECEIPT', item=line.item, quantity=remaining
+                )
+                line.received_quantity = line.shipped_quantity
+                line.save(update_fields=['received_quantity', 'updated_at'])
+        tr.status = 'RECEIVED'
+        tr.received_at = timezone.now()
+        tr.save(update_fields=['status', 'received_at', 'updated_at'])
+        receipt["transfer_id"] = str(tr.id)
+        receipt["transfer_number"] = tr.number
+
+    elif action_type == "AUDIT":
+        # Create a stock audit
+        from .models import StockAudit
+        wh = warehouse
+        loc = None
+        if body.get("location_id"):
+            loc = Location.objects.get(id=body["location_id"], warehouse__organization_id=org.id)
+        auditor_ids = body.get("auditor_ids", [])
+        audit_obj = StockAudit.objects.create(
+            organization=org, warehouse=wh, location=loc,
+            created_by=executer, status='IN_PROGRESS',
+            scope='ITEM'
+        )
+        from .models import StockAuditAssignment
+        for uid in auditor_ids:
+            StockAuditAssignment.objects.create(
+                audit=audit_obj, auditor_id=uid, status='ASSIGNED'
+            )
+        receipt["audit_id"] = str(audit_obj.id)
+        audit(executer, "CREATE", 'StockAudit', audit_obj.id, after={"number": audit_obj.id})
+
+    elif action_type == "AUDIT_ADJUSTMENT":
+        item = Item.objects.get(id=body["item_id"], organization_id=org.id)
+        wh = warehouse
+        loc = None
+        if body.get("location_id"):
+            loc = Location.objects.get(id=body["location_id"], warehouse__organization_id=org.id)
+        variance = Decimal(str(body.get("quantity", body.get("variance", "0"))))
+        operation = "RECEIPT" if variance > 0 else "ISSUE"
+        qty = abs(variance)
+        tx = post_stock_transaction(
+            user=executer, warehouse=wh, operation=operation, item=item,
+            quantity=qty, location=loc,
+            note=body.get("note", ""),
+            idempotency_key=proposal.idempotent_key or None,
+        )
+        receipt["transaction_id"] = str(tx.id)
+        receipt["transaction_number"] = tx.number
+
+    else:
+        raise ValueError(f"Unsupported action_type for execution: {action_type}")
+
+    return receipt

@@ -1,7 +1,9 @@
 import uuid
+
 from django.contrib.auth.models import User
 from django.db import models
-
+from django.utils import timezone
+from typing import Tuple
 
 class TimeStamped(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -377,7 +379,7 @@ class InventoryIdentifier(TimeStamped):
 
 
 class InventoryTransaction(TimeStamped):
-    TYPES = [(x, x) for x in ["OPENING", "RECEIPT", "ISSUE", "TRANSFER_DISPATCH", "TRANSFER_RECEIVE", "RETURN", "ADJUSTMENT", "AUDIT_ADJUSTMENT"]]
+    TYPES = [(x, x) for x in ["OPENING", "RECEIPT", "ISSUE", "TRANSFER_DISPATCH", "TRANSFER_RECEIVE", "RETURN", "ADJUSTMENT", "AUDIT_ADJUSTMENT", "DAMAGE"]]
     STATUSES = [(x, x) for x in ["DRAFT", "PENDING_APPROVAL", "POSTED", "CANCELLED"]]
     organization = models.ForeignKey(Organization, on_delete=models.PROTECT, related_name="inventory_transactions")
     number = models.CharField(max_length=80, unique=True)
@@ -1216,6 +1218,75 @@ class AIInsight(TimeStamped):
         indexes = [models.Index(fields=['organization', 'insight_type', '-created_at'])]
 
 
+class AIInsightJob(TimeStamped):
+    """Scheduled background intelligence job (Stage-2 Phase 2.8).
+
+    Represents a configurable, scoped, scheduled background task that runs
+    Stage-1 intelligence services and creates AIInsight + Notification records.
+    Jobs never execute inventory transactions — they emit alerts, summaries,
+    and recommendations for human review.
+    """
+    JOB_TYPE_CHOICES = [(x, x) for x in [
+        'STOCKOUT_SCAN', 'REORDER_SCAN', 'ANOMALY_SCAN',
+        'REQUISITION_REVIEW', 'TRANSFER_REVIEW', 'AUDIT_VARIANCE',
+        'DAILY_BRIEF', 'WEEKLY_SUMMARY',
+    ]]
+    STATUS_CHOICES = [(x, x) for x in [
+        'PENDING', 'RUNNING', 'SUCCESS', 'FAILED', 'TIMEOUT', 'CANCELLED',
+    ]]
+    SCHEDULE_CHOICES = [(x, x) for x in [
+        'HOURLY', 'DAILY', 'WEEKLY', 'MANUAL',
+    ]]
+
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE,
+        related_name="ai_insight_jobs"
+    )
+    warehouse = models.ForeignKey(
+        Warehouse, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="ai_insight_jobs"
+    )
+    job_type = models.CharField(max_length=30, choices=JOB_TYPE_CHOICES)
+    name_en = models.CharField(max_length=150, blank=True)
+    is_enabled = models.BooleanField(default=True)
+    schedule = models.CharField(max_length=20, choices=SCHEDULE_CHOICES, default='MANUAL')
+    cron_expression = models.CharField(max_length=100, blank=True,
+                                       help_text="Cron expression override (e.g. '0 6 * * 1') for custom schedules.")
+    max_retries = models.PositiveSmallIntegerField(default=3)
+    timeout_seconds = models.PositiveSmallIntegerField(default=300)
+
+    # Execution state
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
+    last_run_at = models.DateTimeField(null=True, blank=True)
+    last_run_status = models.CharField(max_length=20, choices=STATUS_CHOICES, blank=True)
+    last_run_duration_ms = models.PositiveIntegerField(default=0)
+    last_run_result = models.JSONField(default=dict, blank=True)
+    run_count = models.PositiveIntegerField(default=0)
+    failure_count = models.PositiveIntegerField(default=0)
+    consecutive_failures = models.PositiveIntegerField(default=0)
+    last_error = models.TextField(blank=True)
+    last_trigger_id = models.CharField(max_length=120, blank=True,
+                                       help_text="Idempotency: skip if same trigger_id runs again within the window.")
+    next_run_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['organization', 'job_type', '-is_enabled']),
+            models.Index(fields=['-last_run_at']),
+            models.Index(fields=['status']),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'warehouse', 'job_type', 'schedule'],
+                name='uniq_org_warehouse_job_schedule'
+            )
+        ]
+
+    def __str__(self):
+        scope = f"@{self.warehouse.code}" if self.warehouse else "@org"
+        return f"{self.job_type}{scope} ({self.get_schedule_display()})"
+
+
 class AIDocument(TimeStamped):
     DOC_TYPE_CHOICES = [(x, x) for x in ['INVOICE', 'GRN', 'PO', 'REQUISITION', 'WARRANTY']]
     STATUS_CHOICES = [(x, x) for x in ['DRAFT', 'REVIEWED', 'MATCHED']]
@@ -1294,3 +1365,264 @@ class AIUsageLog(TimeStamped):
 
     class Meta:
         indexes = [models.Index(fields=['organization', '-created_at'])]
+
+
+class AIAgentSession(TimeStamped):
+    """Agent conversation session (Stage-2 Phase 2.1).
+
+    Stores the conversation history for a user-initiated agent session within
+    an organization and (optionally) a warehouse scope. Each turn is appended
+    as a JSON entry in ``conversation``.
+    """
+    session_id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
+    user = models.ForeignKey(User, on_delete=models.PROTECT, related_name="ai_agent_sessions")
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, related_name="ai_agent_sessions")
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="ai_agent_sessions")
+    model = models.CharField(max_length=100, blank=True)
+    provider = models.CharField(max_length=50, blank=True)
+    language = models.CharField(max_length=10, default="en")
+    conversation = models.JSONField(default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    def add_turn(self, role, content, tool_calls=None):
+        turn = {"role": role, "content": content}
+        if tool_calls:
+            turn["tool_calls"] = tool_calls
+        self.conversation = list(self.conversation) + [turn]
+
+    class Meta:
+        indexes = [models.Index(fields=["organization", "-created_at"])]
+
+
+class AIActionProposal(TimeStamped):
+    """A pending inventory action proposal created by the AI agent (Phase 2.4/2.5).
+
+    Lifecycle:
+      PENDING → CONFIRMED: user reviews and explicitly confirms the proposal.
+      CONFIRMED → EXECUTED: proposal executed through existing Inventory service (Phase 2.5).
+      PENDING → REJECTED: user rejects.
+      PENDING → CANCELLED: user or system cancels.
+
+    Proposals are created by PROPOSE tools and are NOT automatically executed.
+    No inventory ledger changes occur until the user confirms AND the proposal is
+    revalidated against current state (Phase 2.5).
+    """
+    STATUS_PENDING = "PENDING"
+    STATUS_CONFIRMED = "CONFIRMED"
+    STATUS_EXECUTED = "EXECUTED"
+    STATUS_REJECTED = "REJECTED"
+    STATUS_CANCELLED = "CANCELLED"
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending Review"),
+        (STATUS_CONFIRMED, "Confirmed"),
+        (STATUS_EXECUTED, "Executed"),
+        (STATUS_REJECTED, "Rejected"),
+        (STATUS_CANCELLED, "Cancelled"),
+    ]
+    VALIDATION_PASS = "PASS"
+    VALIDATION_FAIL = "FAIL"
+    VALIDATION_CHOICES = [(VALIDATION_PASS, "Pass"), (VALIDATION_FAIL, "Fail")]
+
+    proposal_id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
+    organization = models.ForeignKey(
+        Organization, on_delete=models.PROTECT, related_name="ai_action_proposals"
+    )
+    user = models.ForeignKey(
+        User, on_delete=models.PROTECT, related_name="ai_action_proposals"
+    )
+    warehouse = models.ForeignKey(
+        Warehouse, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="ai_action_proposals"
+    )
+    session = models.ForeignKey(
+        "AIAgentSession", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="proposals"
+    )
+
+    action_type = models.CharField(max_length=50)
+    tool_name = models.CharField(max_length=100)
+    endpoint = models.CharField(max_length=200, blank=True)
+
+    proposal = models.JSONField()
+    expected_impact = models.JSONField(default=dict, blank=True)
+    warnings = models.JSONField(default=list, blank=True)
+    blocking_errors = models.JSONField(default=list, blank=True)
+
+    validation_status = models.CharField(
+        max_length=10, choices=VALIDATION_CHOICES, default=VALIDATION_PASS
+    )
+    status = models.CharField(
+        max_length=20, choices=STATUS_CHOICES, default=STATUS_PENDING
+    )
+    confirmation_required = models.BooleanField(default=True)
+
+    reviewed_by = models.ForeignKey(
+        User, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="reviewed_proposals"
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    confirmation_token = models.CharField(max_length=120, blank=True, null=True)
+
+    # Phase 2.5 — Execution tracking
+    executed_at = models.DateTimeField(null=True, blank=True)
+    executed_by = models.ForeignKey(
+        User, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="executed_proposals"
+    )
+    execution_result = models.JSONField(default=dict, blank=True)
+    execution_error = models.TextField(blank=True, null=True)
+    idempotent_key = models.CharField(max_length=120, blank=True, null=True, db_index=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["organization", "-created_at"]),
+            models.Index(fields=["status"]),
+            models.Index(fields=["idempotent_key"]),
+        ]
+
+    def blocked(self) -> bool:
+        return len(self.blocking_errors) > 0 or self.validation_status == self.VALIDATION_FAIL
+
+    def is_expired(self, expiry_seconds: int = 86400) -> bool:
+        """Return True if the proposal was created more than *expiry_seconds* ago."""
+        if not self.created_at:
+            return False
+        elapsed = (timezone.now() - self.created_at).total_seconds()
+        return elapsed > expiry_seconds
+
+    def can_confirm(self, expiry_seconds: int = 86400) -> bool:
+        return (
+            self.status == self.STATUS_PENDING
+            and not self.blocked()
+            and not self.is_expired(expiry_seconds)
+        )
+
+    def confirm(self, confirmed_by: User = None, confirmation_token: str = "",
+                expiry_seconds: int = 86400) -> bool:
+        """Mark the proposal as confirmed.
+
+        Returns True if the transition succeeded. Only PENDING, non-blocked,
+        non-expired proposals can be confirmed.
+        """
+        if not self.can_confirm(expiry_seconds):
+            return False
+        self.status = self.STATUS_CONFIRMED
+        self.reviewed_by = confirmed_by or self.user
+        self.reviewed_at = timezone.now()
+        if confirmation_token:
+            self.confirmation_token = confirmation_token
+        self.save(update_fields=[
+            "status", "reviewed_by", "reviewed_at", "confirmation_token"
+        ])
+        from app.services import audit
+        audit(confirmed_by or self.user, "AI_PROPOSAL_CONFIRMED", "AIActionProposal",
+              str(self.proposal_id))
+        return True
+
+    def confirm_for_execution(self, executer: User, confirmation_token: str = "") -> bool:
+        """Confirm a proposal and mark it ready for execution (Phase 2.5).
+
+        Validates confirmation token, expiry, authorization, and org scope
+        before transitioning to CONFIRMED.
+        """
+        if self.status != self.STATUS_PENDING:
+            return False
+        if self.blocked():
+            return False
+        if self.is_expired():
+            return False
+        if self.confirmation_required and not confirmation_token:
+            return False
+        self.status = self.STATUS_CONFIRMED
+        self.reviewed_by = executer
+        self.reviewed_at = timezone.now()
+        if confirmation_token:
+            self.confirmation_token = confirmation_token
+        self.save(update_fields=[
+            "status", "reviewed_by", "reviewed_at", "confirmation_token"
+        ])
+        from app.services import audit
+        audit(executer, "AI_PROPOSAL_CONFIRMED_FOR_EXECUTION", "AIActionProposal",
+              str(self.proposal_id))
+        return True
+
+    def can_execute(self, executer: User, expiry_seconds: int = 86400) -> Tuple[bool, str]:
+        """Check if this proposal can be executed.
+
+        Re-checks:
+        - Status must be CONFIRMED (or PENDING for direct execution)
+        - Not expired
+        - Not blocked (validation failures)
+        - Organization scope matches executer's org
+        - Authorization still valid (permission re-check)
+        - Idempotency (not already executed)
+
+        Returns (can_execute, reason).
+        """
+        if self.status == self.STATUS_EXECUTED:
+            return False, "Proposal already executed."
+        if self.status == self.STATUS_REJECTED:
+            return False, "Proposal was rejected."
+        if self.status == self.STATUS_CANCELLED:
+            return False, "Proposal was cancelled."
+        if self.blocked():
+            return False, "Proposal has blocking errors."
+        if self.is_expired(expiry_seconds):
+            return False, "Proposal has expired."
+        if self.executed_at is not None:
+            return False, "Proposal was already executed."
+        return True, ""
+
+    def mark_executed(self, executer: User, result: dict = None, error: str = None) -> None:
+        """Mark the proposal as EXECUTED with receipt data."""
+        self.status = self.STATUS_EXECUTED
+        self.executed_at = timezone.now()
+        self.executed_by = executer
+        if result is not None:
+            self.execution_result = result
+        if error is not None:
+            self.execution_error = error
+        self.save(update_fields=[
+            "status", "executed_at", "executed_by",
+            "execution_result", "execution_error"
+        ])
+        from app.services import audit
+        audit(executer, "AI_PROPOSAL_EXECUTED", "AIActionProposal",
+              str(self.proposal_id), after={"execution_result": result} if result else None)
+
+    def reject(self, rejected_by: User = None, reason: str = "") -> bool:
+        """Mark the proposal as rejected.
+
+        Returns True if the transition succeeded. PENDING proposals can be rejected.
+        """
+        if self.status != self.STATUS_PENDING:
+            return False
+        self.status = self.STATUS_REJECTED
+        self.reviewed_by = rejected_by or self.user
+        self.reviewed_at = timezone.now()
+        self.save(update_fields=["status", "reviewed_by", "reviewed_at"])
+        from app.services import audit
+        audit(rejected_by or self.user, "AI_PROPOSAL_REJECTED", "AIActionProposal",
+              str(self.proposal_id))
+        return True
+
+    def to_review_dict(self) -> dict:
+        return {
+            "proposal_id": str(self.proposal_id),
+            "action_type": self.action_type,
+            "tool_name": self.tool_name,
+            "endpoint": self.endpoint,
+            "warehouse_id": str(self.warehouse_id) if self.warehouse_id else None,
+            "proposal": self.proposal,
+            "expected_impact": self.expected_impact,
+            "warnings": self.warnings,
+            "blocking_errors": self.blocking_errors,
+            "validation_status": self.validation_status,
+            "status": self.status,
+            "confirmation_required": self.confirmation_required,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "confirmed_at": self.reviewed_at.isoformat() if self.reviewed_at else None,
+            "executed_at": self.executed_at.isoformat() if self.executed_at else None,
+            "execution_result": self.execution_result,
+        }

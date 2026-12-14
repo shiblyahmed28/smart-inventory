@@ -1,6 +1,7 @@
 from django.core.management.base import BaseCommand
 from django.contrib.auth.models import User
 from django.utils import timezone
+import os
 from decimal import Decimal
 from app.models import *
 from app.services import post_stock_transaction
@@ -30,10 +31,29 @@ class Command(BaseCommand):
             PermissionDef.objects.get_or_create(code=code, defaults={'module':module,'action':code.split('_')[-1].lower(),'name_en':name,'name_bn':name,'is_system':True})
         all_permissions = list(PermissionDef.objects.all())
 
-        admin, created = User.objects.get_or_create(username='admin', defaults={'email':'admin@example.local','first_name':'System','last_name':'Administrator','is_superuser':True,'is_staff':True})
-        if created: admin.set_password('Admin123!'); admin.save()
+        ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
+        ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@example.local")
+        ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "Admin123!")
+        STAFF_PASSWORD = os.getenv("STAFF_PASSWORD", "Demo123!")
+
+        admin, created = User.objects.get_or_create(
+            username=ADMIN_USERNAME,
+            defaults={
+                'email': ADMIN_EMAIL,
+                'first_name': 'System',
+                'last_name': 'Administrator',
+                'is_superuser': True,
+                'is_staff': True,
+            }
+        )
+        if created:
+            admin.set_password(ADMIN_PASSWORD)
+            admin.save()
         else:
-            admin.is_superuser=True; admin.is_staff=True; admin.set_password('Admin123!'); admin.save(update_fields=['is_superuser','is_staff','password'])
+            admin.is_superuser = True
+            admin.is_staff = True
+            admin.set_password(ADMIN_PASSWORD)
+            admin.save(update_fields=['is_superuser', 'is_staff', 'password'])
         UserProfile.objects.get_or_create(user=admin, defaults={'employee_id':'ADM-001','designation':'Administrator','department':'IT','preferred_language':'en','theme':'spectrum'})
         OrganizationMembership.objects.get_or_create(user=admin, organization=org, defaults={'employee_code':'ADM-001','designation':'Administrator','department':'IT'})
 
@@ -82,7 +102,7 @@ class Command(BaseCommand):
         ]
         for username,email,designation,role_code in staff:
             u,created=User.objects.get_or_create(username=username,defaults={'email':email,'first_name':username.title(),'last_name':'Demo'})
-            if created: u.set_password('Demo123!')
+            if created: u.set_password(STAFF_PASSWORD)
             u.is_active=True; u.save()
             UserProfile.objects.get_or_create(user=u,defaults={'employee_id':username.upper(),'designation':designation,'department':'Store'})
             OrganizationMembership.objects.get_or_create(user=u,organization=org,defaults={'employee_code':username.upper(),'designation':designation,'department':'Store'})
@@ -111,4 +131,4 @@ class Command(BaseCommand):
                                              defaults={'description':'Deterministic offline mock provider','is_active':True,'is_offline_capable':True,'is_default':True})
         SystemSetting.objects.update_or_create(organization=org, key='ai.enabled', warehouse=None,
                                                defaults={'value_json': True, 'is_sensitive': False, 'scope_type': 'ORGANIZATION'})
-        self.stdout.write(self.style.SUCCESS('Demo data ready. admin/Admin123! and incharge|approver|worker|manager with Demo123!'))
+        self.stdout.write(self.style.SUCCESS(f'Demo data ready. {ADMIN_USERNAME}/{ADMIN_PASSWORD} and incharge|approver|worker|manager with {STAFF_PASSWORD}'))
